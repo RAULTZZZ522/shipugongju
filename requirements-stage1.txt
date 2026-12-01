@@ -1,0 +1,20 @@
+# Install Basic Pitch 0.4.0 separately with --no-deps and use its ONNX model.
+# The audio inference path still imports pkg_resources on Windows.
+setuptools==79.0.1
+torch==2.5.1+cpu
+torchaudio==2.5.1+cpu
+demucs==4.0.1
+imageio-ffmpeg==0.6.0
+onnxruntime==1.20.1
+numpy==1.26.4
+librosa==0.11.0
+soundfile==0.14.0
+mir-eval==0.8.2
+pretty-midi==0.2.11.post0
+resampy==0.4.2
+scikit-learn==1.9.1
+scipy==1.17.1
+typing-extensions==4.16.0
+protobuf==4.25.9
+faster-whisper==1.2.1
+sherpa-onnx==2.0.3

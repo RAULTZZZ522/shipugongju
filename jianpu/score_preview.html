@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title · 数字简谱</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #202b2e;
+    --muted: #536363;
+    --teal: #15635d;
+    --paper: #fffef9;
+    --edge: #dcded5;
+    --amber: #76521b;
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #edf1ec; color: var(--ink); }
+  main { width: min(1100px, calc(100% - 32px)); margin: 36px auto 48px; }
+  .sheet { background: var(--paper); border: 1px solid var(--edge); border-top: 5px solid var(--teal); padding: clamp(20px, 4vw, 42px); }
+  h1, h2 { font-family: "Georgia", "Songti SC", SimSun, serif; }
+  h1 { font-size: clamp(24px, 4vw, 43px); line-height: 1.17; margin: 4px 0 10px; overflow-wrap: anywhere; }
+  h2 { margin: 0; font-size: 24px; }
+  h3 { margin: 0 0 8px; font-size: 14px; }
+  .segment, .legend { color: var(--muted); font-size: 13px; line-height: 1.7; }
+  .segment { margin: 0 0 22px; }
+  .score-info summary { margin-bottom: 10px; color: var(--teal); font-size: 13px; }
+  .score-info { margin-bottom: 14px; }
+  dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 14px; margin: 0 0 18px; }
+  dt { color: var(--muted); font-size: 12px; margin-bottom: 5px; }
+  dd { margin: 0; font-weight: 700; }
+  .players { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+  .player { border: 1px solid var(--edge); padding: 12px; background: #f5f8f4; border-radius: 4px; }
+  audio { display: block; width: 100%; height: 40px; }
+  .notice { color: var(--amber); background: #fff1da; border-radius: 6px; padding: 7px 12px; font-size: 13px; line-height: 1.6; }
+  .review { color: var(--amber); background: #fff1da; border-radius: 4px; font-size: 11px; font-weight: 650; padding: 3px 6px; margin-left: 7px; white-space: nowrap; }
+  section { margin-top: 26px; border-top: 1px solid var(--edge); padding-top: 20px; }
+  .legend { margin: 6px 0 16px; }
+$notation_css
+  @media print {
+    body { background: white; }
+    main { margin: 0; width: 100%; }
+    .players { display: none; }
+    .sheet { border: 0; padding: 0; }
+    .measure, .phrase { break-inside: avoid; }
+  }
+</style>
+<main>
+  <article class="sheet">
+    <header>
+      <h1>$title</h1>
+      <p class="segment">原歌选段 $time_range</p>
+      <details class="score-info">
+        <summary>谱面信息</summary>
+        <dl>
+          <div><dt>调号</dt><dd>$key_label</dd></div>
+          <div><dt>拍号</dt><dd>$meter_label</dd></div>
+          <div><dt>速度</dt><dd>$tempo_label</dd></div>
+        </dl>
+      </details>
+      <div class="players">$players</div>
+      $notices
+    </header>
+    <section aria-labelledby="score-heading">
+      <h2 id="score-heading">数字简谱</h2>
+      <p class="legend">0 表示停一下。数字上方的点表示唱高些，下方的点表示唱低些。下划线表示唱短些，数字右侧的点或横线表示唱长些。弧线连起来的音只唱一次。</p>
+      <div class="measures">$measures</div>
+    </section>
+    <section aria-labelledby="phrases-heading">
+      <h2 id="phrases-heading">按句核对</h2>
+      <ol class="phrases">$phrases</ol>
+    </section>
+  </article>
+</main>
+</html>

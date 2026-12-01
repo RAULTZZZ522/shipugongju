@@ -1,0 +1,5 @@
+.cache/
+.venv-audio/
+__pycache__/
+outputs/
+/practice-history/

@@ -1,0 +1,431 @@
+"""Run the Jianpu workbench on the local Windows machine."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import re
+import sys
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from typing import BinaryIO
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+
+from .chords import ChordError, chords_on_score
+from .history import HistoryConflict, HistoryError
+from .lyrics import lyrics_need_update
+from .pipeline import SAMPLE_RATE
+from .practice import EditConflict, PracticeDeleted, PracticeError, PracticeSnapshot, ScorePractice, wav_stream
+from .score import score_frame
+from .score_preview import render_measure, render_phrase
+from .workbench import InputError, Workbench
+
+
+HERE = Path(__file__).resolve().parent
+ASSETS = HERE / "web_assets"
+STATIC = {
+    "/": (ASSETS / "index.html", "text/html; charset=utf-8"),
+    "/workbench.css": (ASSETS / "workbench.css", "text/css; charset=utf-8"),
+    "/workbench.js": (ASSETS / "workbench.js", "text/javascript; charset=utf-8"),
+    "/practice.js": (ASSETS / "practice.js", "text/javascript; charset=utf-8"),
+    "/playback.js": (ASSETS / "playback.js", "text/javascript; charset=utf-8"),
+    "/chord-playback.js": (ASSETS / "chord-playback.js", "text/javascript; charset=utf-8"),
+    "/score_notation.css": (HERE / "score_notation.css", "text/css; charset=utf-8"),
+}
+ID = r"([0-9a-f]{64})"
+HISTORY_ITEM = re.compile(rf"/api/history/{ID}")
+SELECTION_CHORD_API = re.compile(rf"/api/selection/chords/{ID}")
+SELECTION_CHORD_MEDIA = re.compile(rf"/media/selection/chords/{ID}\.wav")
+SELECTION_ACCOMPANIMENT_MEDIA = re.compile(rf"/media/selection/chords/{ID}/accompaniment\.wav")
+CHORD_CLIP = r"([0-9]{1,8})/(original|accompaniment)\.wav"
+SELECTION_CHORD_CLIP = re.compile(rf"/media/selection/chords/{ID}/{CHORD_CLIP}")
+SONG_MEDIA = re.compile(rf"/media/songs/{ID}\.wav")
+JOB_API = re.compile(rf"/api/jobs/{ID}(/score)?")
+JOB_ACTION = re.compile(rf"/api/jobs/{ID}/(edit|save|chords|lyrics)")
+JOB_MEDIA = re.compile(rf"/media/jobs/{ID}/(original|score|timing|accompaniment)\.wav")
+SCORE_CHORD_CLIP = re.compile(rf"/media/jobs/{ID}/chords/{CHORD_CLIP}")
+PHRASE_MEDIA = re.compile(rf"/media/jobs/{ID}/phrases/(p[0-9]+)/(original|score|timing)\.wav")
+NOTE_MEDIA = re.compile(rf"/media/jobs/{ID}/notes/(n[0-9]+)\.wav")
+MEDIA_RANGE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
+LOGGER = logging.getLogger(__name__)
+
+
+class LocalServer(ThreadingHTTPServer):
+    def __init__(self, port: int, workbench: Workbench):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.workbench = workbench
+        self.hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: LocalServer
+
+    def log_message(self, _format, *_args):
+        pass
+
+    def send_json(self, data: dict, status: int = 200) -> None:
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(payload)
+
+    def send_file(self, path: Path, mime: str, *, audio: bool = False) -> None:
+        with path.open("rb") as stream:
+            self.send_stream(stream, path.stat().st_size, mime, audio=audio)
+
+    def send_stream(self, stream: BinaryIO, size: int, mime: str, *, audio: bool = False) -> None:
+        first, last = 0, size - 1
+        requested = self.headers.get("Range") if audio else None
+        if requested is not None:
+            match = MEDIA_RANGE.fullmatch(requested)
+            if match and any(match.groups()):
+                left, right = match.groups()
+                if left:
+                    first = int(left)
+                    last = min(last, int(right)) if right else last
+                else:
+                    first = max(0, size - int(right))
+            if not match or not any(match.groups()) or not 0 <= first <= last < size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        length = last - first + 1
+        self.send_response(206 if requested is not None else 200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if audio:
+            self.send_header("Accept-Ranges", "bytes")
+        if requested is not None:
+            self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        self.end_headers()
+        if self.command != "HEAD":
+            stream.seek(first)
+            while length:
+                chunk = stream.read(min(length, 256 * 1024))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                length -= len(chunk)
+
+    def body_size(self) -> int:
+        try:
+            return int(self.headers.get("Content-Length", "0"))
+        except ValueError as error:
+            raise InputError("请求大小无效，请重试。") from error
+
+    def parameters(self, message: str) -> dict:
+        length = self.body_size()
+        if self.headers.get_content_type() != "application/json" or not 0 < length <= 4096:
+            raise InputError(message)
+        try:
+            params = json.loads(self.rfile.read(length))
+        except ValueError as error:
+            raise InputError(message) from error
+        if not isinstance(params, dict):
+            raise InputError(message)
+        return params
+
+    def create(self, path: str, query: str) -> None:
+        workbench = self.server.workbench
+        if path == "/api/songs":
+            if self.headers.get_content_type() != "application/octet-stream":
+                raise InputError("请选择本机音频文件。")
+            name = parse_qs(query).get("name", [""])[0]
+            song = workbench.import_song(name, self.rfile, self.body_size())
+            self.send_json(song.response(), 201)
+        elif path in ("/api/jobs", "/api/selection/chords"):
+            params = self.parameters("选段信息有误，请重新设置起点和终点。")
+            song_id = params.get("song_id")
+            song = workbench.get_song(song_id) if isinstance(song_id, str) else None
+            if song is None:
+                raise InputError("请先选择一首歌。")
+            start_s, end_s = params.get("start_s"), params.get("end_s")
+            if path == "/api/selection/chords":
+                self.send_json(workbench.identify_selection_chords(song, start_s, end_s))
+            else:
+                job = workbench.submit(song, start_s, end_s)
+                self.send_json(job, 200 if job["state"] == "complete" else 202)
+        else:
+            match = SELECTION_CHORD_API.fullmatch(path)
+            if match:
+                workbench.save_selection_chords(match[1])
+                self.send_json({"id": match[1]})
+                return
+            match = JOB_ACTION.fullmatch(path)
+            if match:
+                practice = workbench.get_practice(match[1])
+                if practice is not None:
+                    if match[2] == "chords":
+                        params = self.parameters("和弦识别请求有误，请重试。")
+                        self.send_json(practice.identify_chords(params.get("version")))
+                        return
+                    if match[2] == "edit":
+                        params = self.parameters("改音信息有误，请重新选择。")
+                        snapshot = practice.edit(params.get("version"), params.get("action"), params.get("note_id"))
+                    elif match[2] == "lyrics":
+                        language = parse_qs(query).get("language", ["auto"])[0]
+                        if language not in ("auto", "zh"):
+                            raise InputError("请选择自动识别或中文。")
+                        snapshot = practice.identify_lyrics(
+                            chinese=language == "zh", read_vocals=lambda: self.practice_track(practice, vocals=True),
+                        )
+                    else:
+                        snapshot = practice.save()
+                    self.show_score(match[1], snapshot)
+                    return
+            self.send_json({"error": "找不到这个操作。"}, 404)
+
+    def remove_history(self, path: str) -> None:
+        match = HISTORY_ITEM.fullmatch(path)
+        if match is None:
+            self.send_json({"error": "找不到这条练习记录。"}, 404)
+            return
+        saved_at = re.fullmatch(r'"([0-9]{1,19})"', self.headers.get("If-Match", ""))
+        if saved_at is None:
+            raise InputError("请刷新练习历史，再选择要删除的记录。")
+        self.server.workbench.delete_practice(match[1], saved_at[1])
+        self.send_json({"id": match[1]})
+
+    def show(self, path: str, query: str) -> None:
+        workbench = self.server.workbench
+        if path in STATIC:
+            self.send_file(*STATIC[path])
+            return
+        if path == "/api/history":
+            self.send_json({"practices": workbench.history.entries()})
+            return
+        match = SELECTION_CHORD_API.fullmatch(path)
+        if match:
+            practice = workbench.get_chord_practice(match[1])
+            if practice is not None:
+                self.send_json(practice.response(match[1]))
+                return
+        match = SELECTION_CHORD_MEDIA.fullmatch(path)
+        if match:
+            practice = workbench.get_chord_practice(match[1])
+            if practice is not None:
+                self.send_file(practice.original, "audio/wav", audio=True)
+                return
+        match = SELECTION_ACCOMPANIMENT_MEDIA.fullmatch(path)
+        if match:
+            audio = workbench.selection_accompaniment(match[1])
+            if audio is not None:
+                self.send_wav(wav_stream(audio))
+                return
+        match = SELECTION_CHORD_CLIP.fullmatch(path)
+        if match:
+            source = workbench.selection_chord_source(match[1])
+            if source is not None:
+                excerpt, chords = source
+                self.send_wav(workbench.chord_audio(excerpt, chords, int(match[2]), match[3]))
+                return
+        match = SONG_MEDIA.fullmatch(path)
+        if match:
+            song = workbench.get_song(match[1])
+            if song is not None:
+                self.send_file(song.path, "audio/wav", audio=True)
+                return
+        match = JOB_MEDIA.fullmatch(path)
+        if match:
+            practice = workbench.get_practice(match[1])
+            if practice is not None:
+                mode = match[2]
+                if mode == "accompaniment":
+                    self.send_wav(wav_stream(self.practice_track(practice, vocals=False)))
+                else:
+                    media = practice.original if mode == "original" else practice.score_audio(
+                        self.media_version(practice, query), mode,
+                    )
+                    self.send_file(media, "audio/wav", audio=True)
+                return
+        match = SCORE_CHORD_CLIP.fullmatch(path)
+        if match:
+            practice = workbench.get_practice(match[1])
+            if practice is not None:
+                self.send_wav(workbench.score_chord_audio(practice, int(match[2]), match[3]))
+                return
+        phrase_match = PHRASE_MEDIA.fullmatch(path)
+        note_match = NOTE_MEDIA.fullmatch(path)
+        match = phrase_match or note_match
+        if match:
+            practice = workbench.get_practice(match[1])
+            if practice is not None:
+                version = self.media_version(practice, query)
+                if phrase_match:
+                    stream = practice.phrase_audio(match[2], match[3], version)
+                else:
+                    mode = parse_qs(query).get("mode", ["score"])[0]
+                    if mode not in ("score", "timing"):
+                        raise InputError("试听方式无效。请重新选择。")
+                    stream = practice.note_audio(match[2], version, mode)
+                self.send_wav(stream)
+                return
+        match = JOB_API.fullmatch(path)
+        if match:
+            job = workbench.job_response(match[1])
+            if match[2]:
+                practice = workbench.get_practice(match[1])
+                if practice is not None:
+                    self.show_score(match[1], practice.view())
+                    return
+                if job is not None:
+                    self.send_json({"error": "简谱还没有生成。"}, 409)
+                    return
+            elif job is not None:
+                self.send_json(job)
+                return
+        self.send_json({"error": "找不到此文件或任务。请重新选择歌曲。"}, 404)
+
+    def practice_track(self, practice: ScorePractice, *, vocals: bool) -> np.ndarray:
+        segment = practice.view().score["segment"]
+        return self.server.workbench.practice_track(
+            practice.id, practice.original, segment["start_s"], segment["end_s"], vocals=vocals,
+        )
+
+    def send_wav(self, stream: BytesIO) -> None:
+        with stream:
+            self.send_stream(stream, stream.getbuffer().nbytes, "audio/wav", audio=True)
+
+    def media_version(self, practice: ScorePractice, query: str) -> int:
+        requested = parse_qs(query, keep_blank_values=True).get("v")
+        if requested is None:
+            return practice.view().version
+        if not re.fullmatch("[0-9]{1,16}", requested[0]):
+            raise InputError("试听版本无效。请重新打开谱面。")
+        return int(requested[0])
+
+    def show_score(self, job_id: str, snapshot: PracticeSnapshot) -> None:
+        score, version = snapshot.score, snapshot.version
+
+        def time_at_tick(tick: int) -> float:
+            return score_frame(score, tick) / SAMPLE_RATE
+
+        quantized = f"/media/jobs/{job_id}/score.wav?v={version}"
+        modes = {"score": quantized}
+        if "default_audition" in score:
+            modes["timing"] = f"/media/jobs/{job_id}/timing.wav?v={version}"
+        self.send_json({
+            "score": score,
+            "version": version,
+            "can_undo": snapshot.can_undo,
+            "lyrics": snapshot.lyrics,
+            "lyrics_can_update": lyrics_need_update(snapshot.lyrics),
+            "chords": chords_on_score(snapshot.chords, score) if snapshot.chords is not None else None,
+            "save": snapshot.save_status,
+            "measures_html": "".join(
+                render_measure(measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],
+                               time_at_tick=time_at_tick)
+                for measure in score["measures"]
+            ),
+            "phrases_html": "".join(
+                render_phrase(phrase, index, interactive=True)
+                for index, phrase in enumerate(score["phrases"], start=1)
+            ),
+            "original_url": f"/media/jobs/{job_id}/original.wav",
+            "accompaniment_url": f"/media/jobs/{job_id}/accompaniment.wav",
+            "chord_audio_url": f"/media/jobs/{job_id}/chords",
+            "audition_url": quantized,
+            "audition_modes": modes,
+        })
+
+    def handle_request(self):
+        try:
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            if host not in self.server.hosts or (origin is not None and origin != f"http://{host}"):
+                self.send_json({"error": "请从本机页面打开识谱工具。"}, 403)
+                return
+            url = urlsplit(self.path)
+            if self.command == "POST":
+                self.create(url.path, url.query)
+            elif self.command == "DELETE":
+                self.remove_history(url.path)
+            else:
+                self.show(url.path, url.query)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except (EditConflict, HistoryConflict) as error:
+            self.send_json({"error": str(error)}, 409)
+        except PracticeDeleted as error:
+            self.send_json({"error": str(error)}, 404)
+        except (InputError, PracticeError, ChordError) as error:
+            self.send_json({"error": str(error)}, 400)
+        except HistoryError:
+            LOGGER.exception("Could not access practice history")
+            operation = "删除" if self.command == "DELETE" else "读取"
+            if self.command == "POST" and SELECTION_CHORD_API.fullmatch(url.path):
+                operation = "保存"
+            self.send_json({"error": f"{operation}练习历史失败，请检查本机保存位置后重试。"}, 503)
+        except Exception:
+            LOGGER.exception("Unexpected error while serving the local app")
+            self.send_json({"error": "本机服务处理时出错。请查看启动窗口后重试。"}, 500)
+
+    do_POST = do_GET = do_HEAD = do_DELETE = handle_request
+
+
+def main() -> int:
+    logging.basicConfig(format="%(levelname)s %(message)s")
+    logging.getLogger("jianpu").setLevel(logging.INFO)
+    parser = argparse.ArgumentParser(description="启动本机识谱网页。")
+    parser.add_argument("--port", type=int, default=8765, help="本机端口，默认为 8765")
+    parser.add_argument("--open", action="store_true", help="启动后在默认浏览器打开网页")
+    parser.add_argument("--quit-on-enter", action="store_true", help="在启动窗口按 Enter 停止服务")
+    parser.add_argument("--work-dir", type=Path, default=HERE.parent / ".cache", help="本次运行的临时工作目录")
+    parser.add_argument("--history-dir", type=Path, default=HERE.parent / "practice-history",
+                        help="保存练习和原唱选段的本机目录")
+    args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("端口须在 0 到 65535 之间。")
+    try:
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="jianpu-web-", dir=args.work_dir) as directory:
+            workbench = Workbench(Path(directory).resolve(), args.history_dir.resolve())
+            try:
+                with LocalServer(args.port, workbench) as server:
+                    address = f"http://127.0.0.1:{server.server_port}/"
+                    print(f"请在浏览器打开 {address}", flush=True)
+                    if args.open:
+                        webbrowser.open(address)
+                    if args.quit_on_enter:
+                        serve_until_enter(server)
+                    else:
+                        server.serve_forever()
+            finally:
+                workbench.close()
+    except KeyboardInterrupt:
+        pass
+    except OSError as error:
+        print(f"启动失败。请检查端口和工作目录。{error}", file=sys.stderr)
+        return 1
+    print("本机识谱服务已停止。")
+    return 0
+
+
+def serve_until_enter(server: LocalServer) -> None:
+    thread = Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        print("使用完毕后，在此窗口按 Enter 退出。", flush=True)
+        sys.stdin.readline()
+    finally:
+        server.shutdown()
+        thread.join()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

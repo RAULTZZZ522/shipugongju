@@ -1,0 +1,26 @@
+.measures { display: flex; flex-wrap: wrap; row-gap: 10px; }
+.measure { flex: 1 1 auto; width: max-content; min-width: min(100%, 214px); max-width: 100%; padding: 9px 9px 5px 12px; border-left: 1px solid #a0aaa5; border-bottom: 1px solid var(--edge); }
+.bar-label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.symbols { display: flex; flex-wrap: wrap; align-items: center; min-height: 72px; padding: 4px 2px; }
+.token { position: relative; flex: 1 0 auto; display: inline-flex; justify-content: center; min-width: 19px; padding: 0 2px; }
+.token:target { background: #e2f1ea; outline: 2px solid var(--teal); }
+.token.tied::after { content: ""; position: absolute; z-index: 1; right: 0; top: 8px; width: 14px; height: 4px; border-top: 1px solid var(--ink); border-radius: 50% 50% 0 0; }
+.sign { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; min-height: 62px; }
+.degree, .extension { font: 650 23px/1 "Cascadia Mono", Consolas, monospace; }
+.accidental { font-size: 15px; align-self: center; margin-top: -8px; }
+.extension { align-self: center; letter-spacing: .06em; }
+.octave { min-height: 14px; display: flex; justify-content: center; flex-direction: column; gap: 1px; }
+.octave i { width: 3px; height: 3px; border-radius: 50%; background: currentColor; }
+.underlines { display: flex; flex-direction: column; width: 12px; min-height: 4px; gap: 2px; }
+.underlines i { border-top: 1px solid currentColor; }
+.phrases { list-style: none; padding: 0; margin: 12px 0 0; }
+.phrase { border-top: 1px solid var(--edge); padding: 9px 0; font-size: 14px; }
+.phrase-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+summary { cursor: pointer; }
+summary::marker { color: var(--teal); }
+summary.phrase-line::before { content: "▸"; color: var(--teal); }
+details[open] > summary.phrase-line::before { content: "▾"; }
+a { color: var(--teal); text-underline-offset: 3px; }
+.time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.reasons { list-style: none; padding: 5px 0 0 16px; margin: 0; line-height: 1.7; font-size: 13px; }
+.reasons li { display: flex; flex-wrap: wrap; column-gap: 10px; padding: 3px 0; }
