@@ -17,7 +17,7 @@ from .melody import Note
 from .stems import StemCache, Stems
 
 
-ALGORITHM_VERSION = "accuracy-v2"
+ALGORITHM_VERSION = "accuracy-v3"
 LEGACY_VERSION = "stage6"
 WINDOW_FRAMES = 32 * pipeline.SAMPLE_RATE
 CONTEXT_FRAMES = 4 * pipeline.SAMPLE_RATE

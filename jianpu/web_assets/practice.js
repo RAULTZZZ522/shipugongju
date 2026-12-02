@@ -2,10 +2,12 @@ import { ScorePlayback } from "./playback.js";
 import { ChordPlayback, chordButton, chordLabel, chordResultStatus } from "./chord-playback.js";
 
 const byId = (id) => document.getElementById(id);
-const EDIT_MESSAGES = { raise: "已升高。", lower: "已降低。", undo: "已撤回。" };
+const EDIT_MESSAGES = { raise: "已升高。", lower: "已降低。", undo: "已撤回。",
+  "lyric-prev": "歌词已前移一个音。", "lyric-next": "歌词已后移一个音。" };
 
 export function algorithmLabel(algorithm) {
-  return algorithm === "accuracy-v2" ? "准确性优化版" : "阶段 6";
+  if (algorithm === "accuracy-v3") return "准确性优化版 v3";
+  return algorithm === "accuracy-v2" ? "准确性优化版 v2" : "阶段 6";
 }
 
 function scoreSlot(token) {
@@ -70,7 +72,8 @@ export class ScorePractice {
     for (const mode of ["original", "score", "note"]) {
       byId("listen-" + mode).addEventListener("click", () => this.playClip(mode));
     }
-    for (const [id, action] of [["note-raise", "raise"], ["note-lower", "lower"], ["note-undo", "undo"]]) {
+    for (const [id, action] of [["note-raise", "raise"], ["note-lower", "lower"], ["note-undo", "undo"],
+      ["lyric-prev", "lyric-prev"], ["lyric-next", "lyric-next"]]) {
       byId(id).addEventListener("click", () => this.edit(action));
     }
     byId("practice-pause").addEventListener("click", () => this.togglePause());
@@ -131,7 +134,8 @@ export class ScorePractice {
   load(result, jobId) {
     this.clear();
     const { score } = result;
-    this.session = { jobId, score, phraseId: score.phrases[0]?.id, noteId: null, editing: false, showLyrics: true };
+    this.session = { jobId, score, phraseId: score.phrases[0]?.id, noteId: null, lyricId: null,
+      editing: false, showLyrics: true };
     const { key, meter, tempo, segment } = score;
     byId("score-song").textContent = score.source;
     byId("result-range").textContent = "原歌选段 " + this.clock(segment.start_s) + "–" + this.clock(segment.end_s);
@@ -140,6 +144,15 @@ export class ScorePractice {
     this.metric("score-tempo", Math.round(tempo.bpm) + " 拍/分钟", tempo.uncertain);
     byId("score-info").open = false;
     byId("score-warnings").hidden = !score.review.length;
+    const reviewCounts = byId("melody-review-counts");
+    const reasons = score.phrases.flatMap((phrase) => phrase.review.map((item) => item.code));
+    const counts = [
+      ["疑似多音", reasons.filter((code) => code === "possible_extra").length],
+      ["疑似错音", reasons.filter((code) => code === "possible_wrong_pitch").length],
+      ["疑似漏音", reasons.filter((code) => code === "possible_voice" || code === "too_short_for_grid").length],
+    ];
+    reviewCounts.hidden = score.algorithm_version !== "accuracy-v3" || counts.every(([, count]) => count === 0);
+    reviewCounts.textContent = counts.map(([label, count]) => label + " " + count + " 处").join(" · ");
     this.phrases.innerHTML = result.phrases_html;
     this.phraseSelect.replaceChildren(...score.phrases.map((phrase, index) => {
       const name = "第 " + (index + 1) + " 句";
@@ -173,17 +186,19 @@ export class ScorePractice {
   }
 
   applyVersion(result) {
+    if (result.version < this.session.version || (result.version === this.session.version &&
+        result.save.revision < this.session.snapshotRevision)) return;
     Object.assign(this.session, {
       score: result.score, version: result.version, canUndo: result.can_undo,
+      undoLabel: result.undo_label, snapshotRevision: result.save.revision,
+      lyrics: result.lyrics, lyricsCanUpdate: result.lyrics_can_update,
       auditionModes: result.audition_modes || { score: result.audition_url },
       chordAudioUrl: result.chord_audio_url,
     });
-    // A pitch-edit response can arrive after a lyric upgrade for the same score.
-    if (!this.session.lyrics || (result.lyrics?.revision ?? 0) > (this.session.lyrics.revision ?? 0)) {
-      this.session.lyrics = result.lyrics;
-      this.session.lyricsCanUpdate = result.lyrics_can_update;
+    if (result.chords && (!this.session.chordResult || !result.chords_can_update)) {
+      this.session.chordResult = result.chords;
+      this.session.chordsCanUpdate = result.chords_can_update;
     }
-    if (result.chords) this.session.chordResult = result.chords;
     this.measures.innerHTML = result.measures_html;
     if (this.session.chordResult) this.renderChords(this.session.chordResult);
     this.playback.setScore(result.score);
@@ -229,14 +244,15 @@ export class ScorePractice {
 
   showLyricsState() {
     const { lyrics, lyricsRequest, lyricsError, showLyrics } = this.session;
-    this.lyricsButton.disabled = Boolean(lyricsRequest);
+    this.lyricsButton.disabled = Boolean(lyricsRequest || this.session.editing);
     this.lyricsButton.textContent = lyricsRequest ? "正在识别歌词…" :
       lyrics ? (showLyrics ? "隐藏歌词" : "显示歌词") : "识别歌词";
     const chinese = ["zh", "yue"].includes(lyrics?.language);
     this.refreshLyricsButton.hidden = lyrics ? (chinese && !this.session.lyricsCanUpdate) : !lyricsError;
-    this.refreshLyricsButton.disabled = Boolean(lyricsRequest);
+    this.refreshLyricsButton.disabled = this.lyricsButton.disabled;
     this.refreshLyricsButton.textContent = chinese ? "重新识别歌词" : "按中文重新识别";
     this.measures.toggleAttribute("data-show-lyrics", Boolean(lyrics && showLyrics));
+    byId("lyric-editor").hidden = !(lyrics && showLyrics);
     const status = byId("lyric-status");
     const hints = [];
     if (lyrics?.dropped) hints.push("有 " + lyrics.dropped + " 处歌词未排到谱上。");
@@ -248,7 +264,8 @@ export class ScorePractice {
 
   renderLyrics() {
     const lyrics = this.session.lyrics;
-    const timed = [];
+    const vocalTimes = [];
+    const scoreTimes = [];
     if (lyrics) {
       const notes = new Map();
       const lines = new Map();
@@ -269,55 +286,64 @@ export class ScorePractice {
       for (const item of lyrics.items) {
         const tokens = notes.get(item.note_id);
         if (!tokens?.length) continue;
-        if (!item.syllables?.length) {
-          const line = lines.get(tokens[0]);
-          line.textContent = item.text;
-          line.toggleAttribute("data-check", item.uncertain);
-          if (item.uncertain) line.title = "建议听原唱核对";
-          continue;
-        }
+        const noteStart = Number(tokens[0].dataset.scoreStartS);
+        const noteLength = Number(tokens.at(-1).dataset.scoreEndS) - noteStart;
+        const edited = item.syllables.some((word) => word.moved);
         item.syllables.forEach((syllable, index) => {
-          const token = index ? this.playback.tokenAtSource(tokens, syllable.source_start_s) : tokens[0];
+          const start = syllable.source_start_s;
+          const end = syllable.source_end_s;
+          const hasTime = Number.isFinite(start) && Number.isFinite(end);
+          const scoreStart = noteStart + syllable.note_fraction * noteLength;
+          const scoreEnd = noteStart + (item.syllables[index + 1]?.note_fraction ?? 1) * noteLength;
+          const token = hasTime && !edited
+            ? (index ? this.playback.tokenAtSource(tokens, start) : tokens[0])
+            : tokens.findLast((part) => Number(part.dataset.scoreStartS) <= scoreStart) || tokens[0];
           const line = lines.get(token);
-          const element = document.createElement("span");
+          const element = document.createElement("button");
+          element.type = "button";
           element.className = "lyric-syllable";
           element.textContent = syllable.text;
+          element.dataset.lyricId = syllable.id;
+          element.dataset.lyricNote = item.note_id;
+          element.setAttribute("aria-pressed", String(syllable.id === this.session.lyricId));
           element.toggleAttribute("data-check", syllable.uncertain);
-          element.title = "原歌 " + this.clock(syllable.source_start_s) +
+          element.title = "调整“" + syllable.text + "”的位置" + (syllable.moved ? " · 已手动移动" : "") +
+            (hasTime ? " · 原歌 " + this.clock(start) : "") +
             (syllable.uncertain ? " · 建议听原唱核对" : "");
           if (line.lastChild && !(/\p{Script=Han}$/u.test(line.lastChild.textContent) &&
               /^\p{Script=Han}/u.test(syllable.text))) line.append(" ");
           line.append(element);
-          timed.push({ element, start: syllable.source_start_s, end: syllable.source_end_s });
+          if (hasTime) vocalTimes.push({ element, start, end });
+          scoreTimes.push({ element, start: scoreStart, end: scoreEnd });
         });
       }
     }
-    this.playback.setLyrics(timed);
+    this.playback.setLyrics(vocalTimes, scoreTimes);
     this.showLyricsState();
   }
 
   async useLyrics(chinese = false) {
     const session = this.session;
-    if (!session || session.lyricsRequest) return;
+    if (!session || session.lyricsRequest || session.editing) return;
     if (session.lyrics && !chinese) {
       session.showLyrics = !session.showLyrics;
+      session.lyricId = null;
       this.showLyricsState();
+      this.updateSelection();
       return;
     }
     const pending = new AbortController();
     session.lyricsRequest = pending;
     session.lyricsError = "";
     this.showLyricsState();
+    this.updateSelection();
     try {
       const url = "/api/jobs/" + session.jobId + "/lyrics" + (chinese ? "?language=zh" : "");
       const result = await this.request(url, { method: "POST", signal: pending.signal });
       if (this.session !== session) return;
-      session.lyrics = result.lyrics;
-      session.lyricsCanUpdate = result.lyrics_can_update;
       session.showLyrics = true;
-      this.renderLyrics();
-      this.rememberSave(result.save);
-      if (!session.editing) this.showSave(session.save);
+      session.lyricId = null;
+      this.applyVersion(result);
       if (result.save.state === "saved") this.onSaved();
     } catch (error) {
       if (this.session === session) session.lyricsError = error.message;
@@ -325,6 +351,7 @@ export class ScorePractice {
       if (this.session === session) {
         session.lyricsRequest = null;
         this.showLyricsState();
+        this.updateSelection();
       }
     }
   }
@@ -338,12 +365,13 @@ export class ScorePractice {
 
   updateChordControl() {
     const { chordRequest, chordResult } = this.session;
-    this.identifyButton.disabled = Boolean(chordRequest || chordResult);
+    this.identifyButton.disabled = Boolean(chordRequest || (chordResult && !this.session.chordsCanUpdate));
+    this.identifyButton.textContent = this.session.chordsCanUpdate ? "更新伴奏和弦" : "识别伴奏和弦";
   }
 
   async identifyChords() {
     const session = this.session;
-    if (!session || session.chordRequest || session.chordResult) return;
+    if (!session || session.chordRequest || (session.chordResult && !session.chordsCanUpdate)) return;
     const pending = new AbortController();
     session.chordRequest = pending;
     this.updateChordControl();
@@ -354,8 +382,9 @@ export class ScorePractice {
         body: "{}", signal: pending.signal,
       });
       if (this.session !== session || session.chordRequest !== pending) return;
-      if (!session.chordResult) this.renderChords(result);
+      this.renderChords(result);
       session.chordResult = result;
+      session.chordsCanUpdate = false;
       this.rememberSave(result.save);
       if (!session.editing) this.showSave(session.save);
       if (result.save.state === "saved") this.onSaved();
@@ -374,6 +403,7 @@ export class ScorePractice {
     const lineRows = new Map();
     const slots = Array.from(this.measures.querySelectorAll(".token"), (token) => {
       const slot = scoreSlot(token);
+      slot.querySelector(".chord-marks")?.remove();
       const marks = document.createElement("span");
       slot.classList.add("chord-slot");
       marks.className = "chord-marks";
@@ -386,7 +416,8 @@ export class ScorePractice {
       const { symbol, status, start_tick: tick, alternatives } = segment;
       const review = status === "uncertain";
       const description = this.sourceTime(segment) + " · " + chordLabel(segment) +
-        (alternatives.length ? " · 备选 " + alternatives.join("、") : "");
+        (alternatives.length ? " · 备选 " + alternatives.join("、") : "") +
+        (segment.review_cues?.length ? " · " + segment.review_cues.join("、") : "");
       const item = document.createElement("li");
       item.append(chordButton(chordIndex, description, "chord-entry"));
       details.push(item);
@@ -414,6 +445,13 @@ export class ScorePractice {
 
   selectFromScore(event) {
     if (!this.session || event.target.closest("button[data-chord-index]")) return;
+    const lyric = event.target.closest("button[data-lyric-id]");
+    if (lyric) {
+      const note = lyric.dataset.lyricNote;
+      const phrase = this.session.score.phrases.find((item) => item.note_ids.includes(note));
+      this.select(phrase?.id, note, Number(lyric.dataset.lyricId));
+      return;
+    }
     const note = event.target.closest("button[data-note-id]")?.dataset.noteId;
     if (note) {
       const phrase = this.session.score.phrases.find((item) => item.note_ids.includes(note));
@@ -424,11 +462,12 @@ export class ScorePractice {
     if (phrase) this.select(phrase.dataset.phraseId || phrase.dataset.reviewPhraseId, null);
   }
 
-  select(phraseId, noteId) {
+  select(phraseId, noteId, lyricId = null) {
     const samePhrase = this.session.phraseId === phraseId;
-    if (!samePhrase || this.session.noteId !== noteId) {
+    if (!samePhrase || this.session.noteId !== noteId || this.session.lyricId !== lyricId) {
       this.session.phraseId = phraseId;
       this.session.noteId = noteId;
+      this.session.lyricId = lyricId;
       this.stopClip(samePhrase);
       if (!this.session.editing) this.editMessage("");
     }
@@ -436,7 +475,18 @@ export class ScorePractice {
   }
 
   updateSelection() {
-    const { phraseId, noteId, editing, canUndo } = this.session;
+    const { editing, canUndo, lyricId } = this.session;
+    let selected;
+    for (const button of this.measures.querySelectorAll("button[data-lyric-id]")) {
+      const active = Number(button.dataset.lyricId) === lyricId;
+      button.setAttribute("aria-pressed", String(active));
+      if (active) selected = button;
+    }
+    if (selected) {
+      this.session.noteId = selected.dataset.lyricNote;
+      this.session.phraseId = this.session.score.phrases.find((item) => item.note_ids.includes(this.session.noteId))?.id;
+    }
+    const { phraseId, noteId } = this.session;
     const phrase = this.phrase;
     const note = this.note;
     this.phraseSelect.disabled = !phrase;
@@ -455,7 +505,14 @@ export class ScorePractice {
     detail.toggleAttribute("data-selected", Boolean(note));
     byId("note-raise").disabled = editing || !note || note.midi === 127;
     byId("note-lower").disabled = editing || !note || note.midi === 0;
-    byId("note-undo").disabled = editing || !canUndo;
+    const notesInOrder = this.session.score.events.filter((event) => event.kind === "note");
+    const index = selected ? notesInOrder.findIndex((event) => event.id === noteId) : -1;
+    byId("lyric-selection").textContent = selected ? "已选“" + selected.textContent + "” · 第 " +
+      (index + 1) + " 个音符" : "点选音符下的一个字。";
+    byId("lyric-prev").disabled = editing || Boolean(this.session.lyricsRequest) || index <= 0;
+    byId("lyric-next").disabled = editing || Boolean(this.session.lyricsRequest) || index < 0 || index === notesInOrder.length - 1;
+    byId("note-undo").disabled = editing || Boolean(this.session.lyricsRequest) || !canUndo;
+    byId("note-undo").textContent = this.session.undoLabel || "撤回";
     byId("retry-save").disabled = editing;
     this.updateChordControl();
     this.updatePlayback();
@@ -571,12 +628,13 @@ export class ScorePractice {
       this.editMessage("正在更新简谱。");
     }
     this.updateSelection();
+    this.showLyricsState();
     this.showSave({ state: "saving" });
     try {
       const result = await this.request(url + (retrying ? "/save" : "/edit"), retrying ? { method: "POST" } : {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, note_id: session.noteId, version: session.version }),
+        body: JSON.stringify({ action, note_id: session.noteId, lyric_id: session.lyricId, version: session.version }),
       });
       if (this.session === session) {
         this.applyVersion(result);
@@ -588,7 +646,10 @@ export class ScorePractice {
       if (error.status === 409) {
         try {
           const latest = await this.request(url + "/score");
-          if (this.session === session) this.applyVersion(latest);
+          if (this.session === session) {
+            session.lyricId = null;
+            this.applyVersion(latest);
+          }
         } catch (refreshError) {
           error = refreshError;
         }
@@ -605,6 +666,7 @@ export class ScorePractice {
       if (this.session === session) {
         session.editing = false;
         this.updateSelection();
+        this.showLyricsState();
       }
     }
   }

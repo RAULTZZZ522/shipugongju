@@ -89,7 +89,7 @@
       <div class="chord-audition" id="selection-chord-audition" role="group" aria-label="选段和弦试听" hidden></div>
       <div class="selection-chord-table" id="selection-chord-results" tabindex="0" hidden>
         <table aria-labelledby="selection-chords-title">
-          <thead><tr><th scope="col">原歌时间</th><th scope="col">和弦</th><th scope="col">备选</th></tr></thead>
+          <thead><tr><th scope="col">原歌时间</th><th scope="col">和弦</th><th scope="col">备选</th><th scope="col">试听线索</th></tr></thead>
           <tbody id="selection-chord-list"></tbody>
         </table>
       </div>
@@ -170,10 +170,18 @@
               <button class="button secondary" id="note-lower" type="button" disabled>低一点</button>
               <button class="button secondary" id="note-raise" type="button" disabled>高一点</button>
               <button class="button secondary" id="listen-note" type="button" disabled>听这个音</button>
-              <button class="button secondary" id="note-undo" type="button" disabled>撤回</button>
             </div>
-            <p class="practice-status" id="edit-status" role="status"></p>
           </div>
+          <div class="practice-note" id="lyric-editor" hidden>
+            <h3>歌词位置</h3>
+            <p class="score-selection" id="lyric-selection" role="status">点选音符下的一个字。</p>
+            <div class="practice-actions">
+              <button class="button secondary" id="lyric-prev" type="button" disabled>前移一个音</button>
+              <button class="button secondary" id="lyric-next" type="button" disabled>后移一个音</button>
+            </div>
+          </div>
+          <button class="button secondary edit-undo" id="note-undo" type="button" disabled>撤回</button>
+          <p class="practice-status" id="edit-status" role="status"></p>
         </aside>
         <div class="notation-panel">
           <div class="score-tools">
@@ -194,6 +202,7 @@
                aria-keyshortcuts="ArrowLeft ArrowRight Home End"></div>
           <section class="review-section" aria-labelledby="phrases-title">
             <h3 id="phrases-title">按句核对</h3>
+            <p id="melody-review-counts" class="practice-time" hidden></p>
             <ol class="phrases" id="phrases"></ol>
           </section>
         </div>
@@ -203,6 +212,10 @@
   <template id="chord-audition-template">
     <p class="chord-audition-range" data-chord-range></p>
     <div class="chord-audition-actions">
+      <select data-chord-radius aria-label="和弦试听范围">
+        <option value="0">整段和弦</option>
+        <option value="750">换点前后</option>
+      </select>
       <button class="button primary" type="button" data-chord-track="accompaniment" aria-pressed="false">听伴奏</button>
       <button class="button secondary" type="button" data-chord-track="original" aria-pressed="false">听原曲</button>
       <button class="button secondary" type="button" data-chord-pause disabled>暂停</button>

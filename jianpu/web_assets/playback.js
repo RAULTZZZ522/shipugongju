@@ -64,7 +64,7 @@ export class ScorePlayback {
     this.timeline = null;
     this.marker = null;
     this.lyricMarker = null;
-    this.lyricMarks = [];
+    this.lyricMarks = { source: [], score: [] };
     this.listeners = null;
     this.frame = null;
     this.drag = null;
@@ -73,7 +73,7 @@ export class ScorePlayback {
     measures.addEventListener("pointerdown", (event) => {
       if (!event.isPrimary || event.button !== 0) return;
       this.suppressClick = false;
-      if (event.target.closest("button[data-chord-index]")) return;
+      if (event.target.closest("button[data-chord-index], button[data-lyric-id]")) return;
       if (this.target) this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
     });
     window.addEventListener("pointermove", (event) => this.dragTo(event));
@@ -105,7 +105,7 @@ export class ScorePlayback {
   setScore(score) {
     this.finishDrag();
     this.timeline = scoreTimelines(this.measures, score);
-    this.setLyrics([]);
+    this.setLyrics([], []);
   }
 
   tokenAtSource(tokens, seconds) {
@@ -113,11 +113,13 @@ export class ScorePlayback {
     return tokens.findLast((token) => this.timeline.byToken.source.get(token)?.start <= time) ?? tokens[0];
   }
 
-  setLyrics(entries) {
+  setLyrics(vocalTimes, scoreTimes) {
     const origin = this.timeline.origin;
-    this.lyricMarks = entries.map(({ element, start, end }) => ({
-      element, start: start - origin, end: end - origin,
-    })).filter((mark) => mark.end > mark.start);
+    const sorted = (marks) => marks.filter(({ start, end }) => end > start).sort((a, b) => a.start - b.start);
+    this.lyricMarks = {
+      source: sorted(vocalTimes.map(({ element, start, end }) => ({ element, start: start - origin, end: end - origin }))),
+      score: sorted(scoreTimes),
+    };
     this.refresh();
   }
 
@@ -146,9 +148,9 @@ export class ScorePlayback {
     this.target = null;
     this.timeline = null;
     this.highlight(null);
-    this.lyricMarks = [];
+    this.lyricMarks = { source: [], score: [] };
     this.highlightLyric(null);
-    this.measures.removeAttribute("data-source-lyrics");
+    this.measures.removeAttribute("data-timed-lyrics");
   }
 
   dragTo(event) {
@@ -229,9 +231,9 @@ export class ScorePlayback {
     const { audio, mode, start, offset } = this.target;
     const seconds = offset + Math.max(0, Math.min(this.duration, audio.currentTime - start));
     this.highlight(markerAt(this.timeline.marks[mode], seconds));
-    const timedLyrics = mode === "source" && this.lyricMarks.length > 0;
-    this.measures.toggleAttribute("data-source-lyrics", timedLyrics);
-    this.highlightLyric(timedLyrics ? markerAt(this.lyricMarks, seconds) : null);
+    const lyrics = this.lyricMarks[mode];
+    this.measures.toggleAttribute("data-timed-lyrics", lyrics.length > 0);
+    this.highlightLyric(markerAt(lyrics, seconds));
     if (this.frame === null && !audio.paused && !audio.ended && !audio.error) {
       this.frame = requestAnimationFrame(() => {
         this.frame = null;

@@ -128,6 +128,7 @@ function renderSelectionChords(segments, chordAudioUrl) {
     row.insertCell().textContent = range;
     row.insertCell().append(button);
     row.insertCell().textContent = segment.alternatives.join("、");
+    row.insertCell().textContent = segment.review_cues?.join("、") || "";
     rows.append(row);
   }
   byId("selection-chord-list").replaceChildren(rows);

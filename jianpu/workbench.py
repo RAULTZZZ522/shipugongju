@@ -22,7 +22,7 @@ import numpy as np
 import soundfile as sf
 
 from .analysis import ALGORITHM_VERSION, SongAnalysis
-from .chords import ChordError
+from .chords import CHORD_ALGORITHM_VERSION, ChordError
 from .history import HistoryError, PracticeHistory, SavedChordPractice
 from .pipeline import SAMPLE_RATE, TranscriptionError, decode_clip, transcribe
 from .practice import PracticeError, ScorePractice, read_audio_slice, wav_stream
@@ -227,7 +227,7 @@ class Workbench:
 
     def identify_selection_chords(self, song: Song, start_s, end_s) -> dict:
         first, last = self.selection_frames(song, start_s, end_s)
-        identity = f"{song.id}:{first}:{last}:chords"
+        identity = f"{song.id}:{first}:{last}:chords:{CHORD_ALGORITHM_VERSION}"
         practice_id = hashlib.sha256(identity.encode("ascii")).hexdigest()
         with self.lock:
             result = self.selection_chords.get(practice_id)
@@ -328,7 +328,7 @@ class Workbench:
         source = self.selection_chord_source(practice_id)
         return self.separated_track(source[0], vocals=False) if source is not None else None
 
-    def score_chord_audio(self, practice: ScorePractice, index: int, mode: str) -> BytesIO:
+    def score_chord_audio(self, practice: ScorePractice, index: int, mode: str, radius_ms: int = 0) -> BytesIO:
         snapshot = practice.view()
         if snapshot.chords is None:
             raise PracticeError("请先识别伴奏和弦。")
@@ -336,9 +336,9 @@ class Workbench:
         excerpt = self.practice_excerpt(
             practice.id, practice.original, segment["start_s"], segment["end_s"],
         )
-        return self.chord_audio(excerpt, snapshot.chords, index, mode)
+        return self.chord_audio(excerpt, snapshot.chords, index, mode, radius_ms)
 
-    def chord_audio(self, excerpt: AudioExcerpt, timeline: dict, index: int, mode: str) -> BytesIO:
+    def chord_audio(self, excerpt: AudioExcerpt, timeline: dict, index: int, mode: str, radius_ms: int = 0) -> BytesIO:
         segments = timeline["segments"]
         if not 0 <= index < len(segments):
             raise PracticeError("找不到这段和弦，请重新打开练习。")
@@ -347,6 +347,9 @@ class Workbench:
             round((segment[f"source_{side}_s"] - excerpt.source_offset_s) * SAMPLE_RATE)
             for side in ("start", "end")
         )
+        if radius_ms:
+            radius = round(radius_ms * SAMPLE_RATE / 1000)
+            start, end = start - radius, start + radius
         first, last = max(excerpt.first, start), min(excerpt.last, end)
         if last <= first:
             raise PracticeError("这段和弦没有可试听的声音。")

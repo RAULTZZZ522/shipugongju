@@ -37,6 +37,7 @@ export class ChordPlayback {
     panel.append(document.getElementById("chord-audition-template").content.cloneNode(true));
     this.audio = panel.querySelector("audio");
     this.range = panel.querySelector("[data-chord-range]");
+    this.radius = panel.querySelector("[data-chord-radius]");
     this.status = panel.querySelector("[data-chord-playback-status]");
     this.trackButtons = panel.querySelectorAll("[data-chord-track]");
     this.pauseButton = panel.querySelector("[data-chord-pause]");
@@ -48,6 +49,13 @@ export class ChordPlayback {
     for (const button of this.trackButtons) {
       button.addEventListener("click", () => this.play(button.dataset.chordTrack));
     }
+    this.radius.addEventListener("change", () => {
+      const mode = this.mode;
+      const playing = ["playing", "loading"].includes(this.state);
+      this.resetAudio();
+      this.updateSelection();
+      if (playing) this.play(mode);
+    });
     this.pauseButton.addEventListener("click", () => {
       if (this.state === "paused") this.play(this.mode, true);
       else this.pause();
@@ -77,6 +85,16 @@ export class ChordPlayback {
 
   get segment() {
     return this.segments[this.index];
+  }
+
+  get clipRange() {
+    const segment = this.segment;
+    const seconds = Number(this.radius.value) / 1000;
+    if (!segment || !seconds) return segment;
+    return {
+      source_start_s: Math.max(this.segments[0].source_start_s, segment.source_start_s - seconds),
+      source_end_s: Math.min(this.segments.at(-1).source_end_s, segment.source_start_s + seconds),
+    };
   }
 
   setTimeline(segments, baseUrl) {
@@ -121,8 +139,11 @@ export class ChordPlayback {
     for (const button of this.root.querySelectorAll("button[data-chord-index]")) {
       button.setAttribute("aria-pressed", String(Number(button.dataset.chordIndex) === this.index));
     }
-    this.range.textContent = segment ? chordLabel(segment) + " · 原歌 " +
-      this.clock(segment.source_start_s) + "–" + this.clock(segment.source_end_s) : "";
+    const range = this.clipRange;
+    const cues = segment?.review_cues?.join("、");
+    this.range.textContent = segment ? chordLabel(segment) +
+      (Number(this.radius.value) ? " · 起点 " + this.clock(segment.source_start_s) + " · 试听 " : " · 原歌 ") +
+      this.clock(range.source_start_s) + "–" + this.clock(range.source_end_s) + (cues ? " · " + cues : "") : "";
     this.setState(this.state);
   }
 
@@ -157,7 +178,8 @@ export class ChordPlayback {
     const { audio } = this;
     const switching = this.mode && this.mode !== mode;
     const position = (resume || switching) && !audio.ended ? audio.currentTime : 0;
-    const url = this.baseUrl + "/" + this.index + "/" + mode + ".wav";
+    const url = this.baseUrl + "/" + this.index + "/" + mode + ".wav" +
+      (Number(this.radius.value) ? "?radius_ms=" + this.radius.value : "");
     const attempt = ++this.attempt;
     audio.pause();
     this.mode = mode;
@@ -167,7 +189,7 @@ export class ChordPlayback {
       if (audio.getAttribute("src") !== url || audio.error) audio.src = url;
       // The two recordings use the same samples of the original song's timeline.
       audio.currentTime = position;
-      this.onFollow?.(audio, segment);
+      this.onFollow?.(audio, this.clipRange);
       await audio.play();
     } catch (error) {
       if (attempt === this.attempt) this.setState(error.name === "NotAllowedError" ? "paused" : "error");

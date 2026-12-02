@@ -18,9 +18,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from .chords import ChordError, chords_on_score
+from .chords import CHORD_ALGORITHM_VERSION, ChordError, chords_on_score
 from .history import HistoryConflict, HistoryError
-from .lyrics import lyrics_need_update
+from .lyrics import display_lyrics, lyrics_need_update
 from .pipeline import SAMPLE_RATE
 from .practice import EditConflict, PracticeDeleted, PracticeError, PracticeSnapshot, ScorePractice, wav_stream
 from .score import score_frame
@@ -175,8 +175,9 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(practice.identify_chords(params.get("version")))
                         return
                     if match[2] == "edit":
-                        params = self.parameters("改音信息有误，请重新选择。")
-                        snapshot = practice.edit(params.get("version"), params.get("action"), params.get("note_id"))
+                        params = self.parameters("修改信息有误，请重新选择。")
+                        snapshot = practice.edit(params.get("version"), params.get("action"),
+                                                 params.get("note_id"), params.get("lyric_id"))
                     elif match[2] == "lyrics":
                         language = parse_qs(query).get("language", ["auto"])[0]
                         if language not in ("auto", "zh"):
@@ -232,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
             source = workbench.selection_chord_source(match[1])
             if source is not None:
                 excerpt, chords = source
-                self.send_wav(workbench.chord_audio(excerpt, chords, int(match[2]), match[3]))
+                self.send_wav(workbench.chord_audio(excerpt, chords, int(match[2]), match[3], self.chord_radius(query)))
                 return
         match = SONG_MEDIA.fullmatch(path)
         if match:
@@ -257,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             practice = workbench.get_practice(match[1])
             if practice is not None:
-                self.send_wav(workbench.score_chord_audio(practice, int(match[2]), match[3]))
+                self.send_wav(workbench.score_chord_audio(practice, int(match[2]), match[3], self.chord_radius(query)))
                 return
         phrase_match = PHRASE_MEDIA.fullmatch(path)
         note_match = NOTE_MEDIA.fullmatch(path)
@@ -301,6 +302,13 @@ class Handler(BaseHTTPRequestHandler):
         with stream:
             self.send_stream(stream, stream.getbuffer().nbytes, "audio/wav", audio=True)
 
+    @staticmethod
+    def chord_radius(query: str) -> int:
+        value = parse_qs(query, keep_blank_values=True).get("radius_ms", ["0"])[0]
+        if not re.fullmatch("[0-9]{1,4}", value) or int(value) > 2000:
+            raise InputError("换点试听范围无效。请重新选择。")
+        return int(value)
+
     def media_version(self, practice: ScorePractice, query: str) -> int:
         requested = parse_qs(query, keep_blank_values=True).get("v")
         if requested is None:
@@ -315,17 +323,19 @@ class Handler(BaseHTTPRequestHandler):
         def time_at_tick(tick: int) -> float:
             return score_frame(score, tick) / SAMPLE_RATE
 
-        quantized = f"/media/jobs/{job_id}/score.wav?v={version}"
+        quantized = f"/media/jobs/{job_id}/score.wav?v={snapshot.audio_version}"
         modes = {"score": quantized}
         if "default_audition" in score:
-            modes["timing"] = f"/media/jobs/{job_id}/timing.wav?v={version}"
+            modes["timing"] = f"/media/jobs/{job_id}/timing.wav?v={snapshot.audio_version}"
         self.send_json({
             "score": score,
             "version": version,
             "can_undo": snapshot.can_undo,
-            "lyrics": snapshot.lyrics,
+            "undo_label": snapshot.undo_label,
+            "lyrics": display_lyrics(snapshot.lyrics, score),
             "lyrics_can_update": lyrics_need_update(snapshot.lyrics),
             "chords": chords_on_score(snapshot.chords, score) if snapshot.chords is not None else None,
+            "chords_can_update": bool(snapshot.chords and snapshot.chords.get("algorithm_version") != CHORD_ALGORITHM_VERSION),
             "save": snapshot.save_status,
             "measures_html": "".join(
                 render_measure(measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],

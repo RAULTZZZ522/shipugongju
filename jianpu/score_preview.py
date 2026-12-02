@@ -12,6 +12,8 @@ from imageio_ffmpeg import get_ffmpeg_exe
 
 REVIEW_GUIDANCE = {
     "possible_voice": "这里可能漏了一个音，谱上暂时写成 0。",
+    "possible_extra": "可能多音。听听这处短音是否单独唱了出来。",
+    "possible_wrong_pitch": "可能错音。两种识别对音高有分歧，可对照原唱。",
     "too_short_for_grid": "这里可能漏了一个很短的音。",
     "low_strength": "这个音的高低或长短可能不准。",
     "merged_neighbor_pitch": "这几个音可能是同一个长音，谱上合在了一起。",

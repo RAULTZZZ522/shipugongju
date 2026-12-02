@@ -50,7 +50,7 @@ class HistoryConflict(HistoryError):
 class SavedPractice:
     score: dict
     version: int
-    undo_stack: list[tuple[str, int]]
+    undo_stack: list[tuple[str, int] | dict]
     lyrics: dict | None = None
     chords: dict | None = None
 
@@ -120,7 +120,8 @@ class PracticeHistory:
                 return None
             try:
                 score = json.loads(row["score_json"])
-                undo = [(str(note_id), int(pitch)) for note_id, pitch in json.loads(row["undo_json"])]
+                undo = [entry if isinstance(entry, dict) else (str(entry[0]), int(entry[1]))
+                        for entry in json.loads(row["undo_json"])]
                 lyrics = json.loads(row["lyrics_json"]) if row["lyrics_json"] else None
                 chords = json.loads(row["chords_json"]) if row["chords_json"] else None
                 if score is None:
@@ -129,7 +130,7 @@ class PracticeHistory:
                     saved = SavedChordPractice(row["song_name"], row["start_s"], row["end_s"], chords)
                 else:
                     saved = SavedPractice(score, row["version"], undo, lyrics, chords)
-            except (TypeError, ValueError) as error:
+            except (TypeError, ValueError, IndexError, KeyError) as error:
                 raise HistoryError("这一条练习记录无法读取。") from error
             with db.blobopen("practices", "original_wav", row["rowid"], readonly=True) as blob:
                 with original.open("wb") as target:

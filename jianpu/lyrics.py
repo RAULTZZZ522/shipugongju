@@ -232,6 +232,57 @@ def same_note_text(previous: str, following: str) -> str:
     return previous + " " + following
 
 
+def placed_syllables(lyrics: dict):
+    """IDs follow the transcript, even when a syllable moves past another one."""
+    placements = lyrics.get("placements", {})
+    index = 0
+    for item in lyrics["items"]:
+        syllables = item.get("syllables") or (
+            {"text": part, "uncertain": item.get("uncertain", False)}
+            for part in LYRIC_PART.findall(item["text"])
+        )
+        for syllable in syllables:
+            original = item["note_id"]
+            yield index, original, placements.get(str(index), original), syllable
+            index += 1
+
+
+def time_lyrics_on_note(syllables: list[dict], note: dict) -> None:
+    """Map words onto the printed note while keeping their original vocal timestamps."""
+    start, end = note["source_start_s"], note["source_end_s"]
+    count = len(syllables)
+    spacing = min(0.06, (end - start) / count)
+    indices, times = [0], [start]
+    for index, syllable in enumerate(syllables[1:], 1):
+        onset = syllable.get("source_start_s")
+        if not syllable["moved"] and onset is not None:
+            earliest = times[-1] + (index - indices[-1]) * spacing
+            latest = end - (count - index) * spacing
+            times.append(min(latest, max(earliest, onset)))
+            indices.append(index)
+    boundaries = np.interp(np.arange(count), [*indices, count], [*times, end])
+    for index, syllable in enumerate(syllables):
+        syllable["note_fraction"] = float((boundaries[index] - start) / (end - start)) if end > start else index / count
+
+
+def display_lyrics(lyrics: dict | None, score: dict) -> dict | None:
+    if lyrics is None:
+        return None
+    items = {}
+    for index, original, note_id, syllable in placed_syllables(lyrics):
+        item = items.setdefault(note_id, {"note_id": note_id, "text": "", "uncertain": False, "syllables": []})
+        word = syllable["text"]
+        item["text"] = same_note_text(item["text"], word) if item["text"] else word
+        item["uncertain"] |= bool(syllable.get("uncertain"))
+        item["syllables"].append({**syllable, "id": index, "moved": original != note_id})
+    for note in score["events"]:
+        item = items.get(note.get("id"))
+        if item is None:
+            continue
+        time_lyrics_on_note(item["syllables"], note)
+    return {**{key: value for key, value in lyrics.items() if key != "placements"}, "items": list(items.values())}
+
+
 def chinese_note_cost(word: LyricWord, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
     shared = np.maximum(0, np.minimum(ends, word.end_s) - np.maximum(starts, word.start_s))
     span = np.maximum(0.05, np.minimum(word.end_s - word.start_s, ends - starts))

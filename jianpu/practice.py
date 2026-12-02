@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from bisect import bisect_right
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -45,6 +46,8 @@ class PracticeSnapshot:
     lyrics: dict | None
     chords: dict | None
     save_revision: int
+    audio_version: int
+    undo_label: str | None
 
     @property
     def save_status(self) -> dict:
@@ -67,6 +70,7 @@ class ScorePractice:
         self.id = practice_id
         self.score = saved.score if saved else json.loads((self.score_dir / "score.json").read_text(encoding="utf-8"))
         self.version = saved.version if saved else 0
+        self.audio_versions = [self.version]
         self.undo_stack = saved.undo_stack if saved else []
         self.lyrics = saved.lyrics if saved else None
         self.lyrics_dirty = False
@@ -83,9 +87,14 @@ class ScorePractice:
 
     def snapshot(self) -> PracticeSnapshot:
         self._check_available()
+        last = self.undo_stack[-1] if self.undo_stack else None
+        undo_label = None
+        if last is not None:
+            undo_label = ("撤回歌词移动" if isinstance(last, dict) and "lyric_id" in last else
+                          "撤回歌词识别" if isinstance(last, dict) else "撤回改音")
         return PracticeSnapshot(
             self.score, self.version, bool(self.undo_stack), self.saved_version, self.save_error,
-            self.lyrics, self.chords, self.save_revision,
+            self.lyrics, self.chords, self.save_revision, self.audio_versions[-1], undo_label,
         )
 
     def view(self) -> PracticeSnapshot:
@@ -107,13 +116,13 @@ class ScorePractice:
             raise PracticeDeleted("这条练习记录已删除。")
 
     def identify_chords(self, version: int | None = None) -> dict:
-        from .chords import chords_on_score, estimate_chord_timeline
+        from .chords import CHORD_ALGORITHM_VERSION, chords_on_score, estimate_chord_timeline
 
         with self.chord_lock:
             snapshot = self.view()
             if version is not None and (type(version) is not int or version != snapshot.version):
                 raise EditConflict("谱面已更新。请刷新后识别伴奏和弦。")
-            if snapshot.chords is None:
+            if snapshot.chords is None or snapshot.chords.get("algorithm_version") != CHORD_ALGORITHM_VERSION:
                 if self.analyze_accompaniment is None:
                     timeline = estimate_chord_timeline(snapshot.score["segment"], self.original)
                 else:
@@ -147,6 +156,11 @@ class ScorePractice:
                 raise PracticeError(str(error)) from error
             with self.lock:
                 self._check_available()
+                if self.lyrics is not current.lyrics:
+                    raise EditConflict("歌词位置已修改。请重新打开谱面后再识别。")
+                if current.lyrics is not None:
+                    self.undo_stack.append({"lyrics": current.lyrics})
+                    self.version += 1
                 self.lyrics = lyrics
                 self.lyrics_dirty = True
                 self._save()
@@ -197,46 +211,86 @@ class ScorePractice:
     def audio_path(self, version: int, mode: str = "score") -> Path:
         return self.score_dir / (f"{mode}-{version}.wav" if version else f"{mode}.wav")
 
-    def edit(self, version: int, action: str, note_id: str | None) -> PracticeSnapshot:
+    def _move_lyric(self, lyric_id: int, *, step: int = 0, restore_to: str | None = None) -> None:
+        from .lyrics import placed_syllables
+
+        if self.lyrics is None or type(lyric_id) is not int:
+            raise PracticeError("请先点选谱上的一个字。")
+        unit = next((unit for unit in placed_syllables(self.lyrics) if unit[0] == lyric_id), None)
+        if unit is None:
+            raise PracticeError("找不到这个字，请重新选择。")
+        _, original, current, _ = unit
+        notes = [event["id"] for event in self.score["events"] if event["kind"] == "note"]
+        if current not in notes:
+            raise PracticeError("这个字所在的音符已失效。")
+        if restore_to is None:
+            target = notes.index(current) + step
+            if not 0 <= target < len(notes):
+                raise PracticeError("这个字已到谱面边界。")
+            destination = notes[target]
+            self.undo_stack.append({"lyric_id": lyric_id, "note_id": current})
+        else:
+            destination = restore_to
+        placements = self.lyrics.get("placements", {}).copy()
+        if destination == original:
+            placements.pop(str(lyric_id), None)
+        else:
+            placements[str(lyric_id)] = destination
+        self.lyrics = {**self.lyrics, "placements": placements}
+        self.lyrics_dirty = True
+
+    def edit(self, version: int, action: str, note_id: str | None = None, lyric_id: int | None = None) -> PracticeSnapshot:
         with self.lock:
             self._check_available()
             if type(version) is not int or version != self.version:
-                raise EditConflict("谱面已更新。请确认当前音高后再操作。")
+                raise EditConflict("谱面已更新。请确认当前音符或歌词位置后再操作。")
             if action == "undo":
                 if not self.undo_stack:
-                    raise PracticeError("暂无可以撤回的改音。")
-                note_id, next_midi = self.undo_stack[-1]
-            elif action not in ("raise", "lower"):
-                raise PracticeError("请选择升高、降低或撤回。")
-
-            notes = self.score["events"]
-            note = next((item for item in notes if item.get("id") == note_id and item["kind"] == "note"), None)
-            if note is None:
-                raise PracticeError("请先点选谱上的一个音符。")
-            if action != "undo":
-                next_midi = note["midi"] + (1 if action == "raise" else -1)
-                if not 0 <= next_midi <= 127:
-                    raise PracticeError("这个音已到可调整的音高边界。")
-
-            replacement = {**note, "midi": next_midi, **numbered_pitch(next_midi, self.score["key"]["do_midi"])}
-            updated = {**self.score, "events": [replacement if item is note else item for item in notes]}
-            next_version = self.version + 1
-            self.write_audio(updated, next_version)
-
-            if action == "undo":
+                    raise PracticeError("暂无可以撤回的修改。")
+                last = self.undo_stack[-1]
+                if isinstance(last, dict):
+                    if "lyrics" in last:
+                        self.lyrics = last["lyrics"]
+                        self.lyrics_dirty = True
+                    else:
+                        self._move_lyric(last["lyric_id"], restore_to=last["note_id"])
+                else:
+                    self._edit_pitch(last[0], restore_to=last[1])
                 self.undo_stack.pop()
+            elif action in ("lyric-prev", "lyric-next"):
+                self._move_lyric(lyric_id, step=-1 if action == "lyric-prev" else 1)
+            elif action in ("raise", "lower"):
+                self._edit_pitch(note_id, step=1 if action == "raise" else -1)
             else:
-                self.undo_stack.append((note_id, note["midi"]))
-            self.score = updated
-            self.version = next_version
+                raise PracticeError("请选择改音、移动歌词或撤回。")
+            self.version += 1
             self._save()
             return self.snapshot()
+
+    def _edit_pitch(self, note_id: str | None, *, step: int = 0, restore_to: int | None = None) -> None:
+        notes = self.score["events"]
+        note = next((item for item in notes if item.get("id") == note_id and item["kind"] == "note"), None)
+        if note is None:
+            raise PracticeError("请先点选谱上的一个音符。")
+        pitch = note["midi"] + step if restore_to is None else restore_to
+        if not 0 <= pitch <= 127:
+            raise PracticeError("这个音已到可调整的音高边界。")
+        replacement = {**note, "midi": pitch, **numbered_pitch(pitch, self.score["key"]["do_midi"])}
+        updated = {**self.score, "events": [replacement if item is note else item for item in notes]}
+        self.write_audio(updated, self.version + 1)
+        self.audio_versions.append(self.version + 1)
+        if restore_to is None:
+            self.undo_stack.append((note_id, note["midi"]))
+        self.score = updated
 
     def score_audio(self, version: int, mode: str = "score") -> Path:
         with self.lock:
             self._check_available()
-            path = self.audio_path(version, mode)
-            if not 0 <= version <= self.version or not path.is_file():
+            index = bisect_right(self.audio_versions, version) - 1
+            if index < 0 or version > self.version:
+                raise PracticeError("这个试听版本已失效。请重新打开谱面。")
+            path = self.audio_path(self.audio_versions[index], mode)
+            if not path.is_file():
                 raise PracticeError("这个试听版本已失效。请重新打开谱面。")
             return path
 
