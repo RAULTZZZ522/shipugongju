@@ -110,6 +110,14 @@ def number_token(
     )
 
 
+def measure_heading(measure: dict) -> str:
+    label = f'第 {measure["number"]} 小节'
+    if measure.get("partial_start") or measure.get("partial_end"):
+        label += " · 片段小节"
+    symbols = '<span class="chord-change"> → </span>'.join(escape(symbol) for symbol in measure["chords"])
+    return f'<div class="bar-label">{label}</div><div class="bar-chords">{symbols}</div>'
+
+
 def render_measure(
     measure: dict, events: list[dict], *, interactive: bool = False, quarter: int = 4,
     time_at_tick: Callable[[int], float] | None = None,
@@ -123,10 +131,7 @@ def render_measure(
                                        time_at_tick=time_at_tick))
             start += ticks
 
-    label = f'第 {measure["number"]} 小节'
-    if measure["partial_start"] or measure["partial_end"]:
-        label += " · 片段小节"
-    return f'<div class="measure"><div class="bar-label">{label}</div><div class="symbols">{"".join(tokens)}</div></div>'
+    return f'<div class="measure">{measure_heading(measure)}<div class="symbols">{"".join(tokens)}</div></div>'
 
 
 def render_phrase(phrase: dict, number: int, *, interactive: bool = False) -> str:

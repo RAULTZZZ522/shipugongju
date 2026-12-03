@@ -15,6 +15,7 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
+from .chords import CHORD_ALGORITHM_VERSION, score_harmony, with_harmony
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
 from .pipeline import SAMPLE_RATE
@@ -44,7 +45,6 @@ class PracticeSnapshot:
     saved_version: int | None
     save_error: str | None
     lyrics: dict | None
-    chords: dict | None
     save_revision: int
     audio_version: int
     undo_label: str | None
@@ -62,7 +62,7 @@ class PracticeSnapshot:
 class ScorePractice:
     def __init__(
         self, result_dir: Path, history: PracticeHistory, practice_id: str,
-        *, saved: SavedPractice | None = None, analyze_accompaniment: Callable[[], dict] | None = None,
+        *, saved: SavedPractice | None = None, analyze_accompaniment: Callable[[dict], dict] | None = None,
     ):
         self.score_dir = result_dir / "score"
         self.original = result_dir / "recognition" / "original.wav"
@@ -74,7 +74,6 @@ class ScorePractice:
         self.undo_stack = saved.undo_stack if saved else []
         self.lyrics = saved.lyrics if saved else None
         self.lyrics_dirty = False
-        self.chords = saved.chords if saved else None
         self.chords_dirty = False
         self.save_revision = 0
         self.saved_version = saved.version if saved else None
@@ -94,7 +93,7 @@ class ScorePractice:
                           "撤回歌词识别" if isinstance(last, dict) else "撤回改音")
         return PracticeSnapshot(
             self.score, self.version, bool(self.undo_stack), self.saved_version, self.save_error,
-            self.lyrics, self.chords, self.save_revision, self.audio_versions[-1], undo_label,
+            self.lyrics, self.save_revision, self.audio_versions[-1], undo_label,
         )
 
     def view(self) -> PracticeSnapshot:
@@ -115,28 +114,19 @@ class ScorePractice:
         if self.deleted:
             raise PracticeDeleted("这条练习记录已删除。")
 
-    def identify_chords(self, version: int | None = None) -> dict:
-        from .chords import CHORD_ALGORITHM_VERSION, chords_on_score, estimate_chord_timeline
-
+    def score_with_chords(self) -> PracticeSnapshot:
+        """Upgrade a saved score on first open, retaining concurrent lyric and pitch edits."""
         with self.chord_lock:
             snapshot = self.view()
-            if version is not None and (type(version) is not int or version != snapshot.version):
-                raise EditConflict("谱面已更新。请刷新后识别伴奏和弦。")
-            if snapshot.chords is None or snapshot.chords.get("algorithm_version") != CHORD_ALGORITHM_VERSION:
-                if self.analyze_accompaniment is None:
-                    timeline = estimate_chord_timeline(snapshot.score["segment"], self.original)
-                else:
-                    timeline = self.analyze_accompaniment()
-                with self.lock:
-                    self._check_available()
-                    self.chords = timeline
-                    self.chords_dirty = True
-                    self._save()
-                    snapshot = self.snapshot()
-            return {
-                **chords_on_score(snapshot.chords, snapshot.score),
-                "version": snapshot.version, "save": snapshot.save_status,
-            }
+            if snapshot.score.get("chord_algorithm_version") == CHORD_ALGORITHM_VERSION:
+                return snapshot
+            chart = score_harmony(snapshot.score, self.original, self.analyze_accompaniment)
+            with self.lock:
+                self._check_available()
+                self.score = with_harmony(self.score, chart)
+                self.chords_dirty = True
+                self._save()
+                return self.snapshot()
 
     def identify_lyrics(
         self, *, chinese: bool = False, read_vocals: Callable[[], np.ndarray] | None = None,
@@ -173,8 +163,7 @@ class ScorePractice:
         self.save_revision += 1
         try:
             lyrics = self.lyrics if self.lyrics_dirty else None
-            chords = self.chords if self.chords_dirty else None
-            snapshot = SavedPractice(self.score, self.version, self.undo_stack, lyrics, chords)
+            snapshot = SavedPractice(self.score, self.version, self.undo_stack, lyrics)
             self.history.save(self.id, snapshot, self.original, self.saved_version)
         except HistoryConflict as error:
             self.save_error = str(error) + "当前谱面仍可试听。"

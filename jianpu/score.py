@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import fields
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ from time import perf_counter
 
 import soundfile as sf
 
+from .chords import score_harmony, with_harmony
 from .melody import Note, synthesize
 from .notation import build_score
 from .pipeline import SAMPLE_RATE
@@ -120,7 +122,10 @@ def click_track(original, sample_rate: int, score: dict):
     return np.clip(mixed, -1, 1)
 
 
-def generate_score(result_path: Path, output_dir: Path, *, diagnostics: bool = False) -> dict:
+def generate_score(
+    result_path: Path, output_dir: Path, *, diagnostics: bool = False,
+    analyze_accompaniment: Callable[[dict], dict] | None = None,
+) -> dict:
     result, segment, notes, rhythm = load_transcription(result_path)
     output_dir = output_dir.resolve()
     if output_dir.exists():
@@ -142,6 +147,8 @@ def generate_score(result_path: Path, output_dir: Path, *, diagnostics: bool = F
         algorithm_version=result.get("algorithm_version"), melody_review=result.get("melody_review", ()),
         tempo_candidates=result.get("tempo_candidates_bpm", ()),
     )
+    chart = score_harmony(score, original_path if original is not None else None, analyze_accompaniment)
+    score = with_harmony(score, chart)
     audition = synthesize_score(score)
     timing = synthesize_score(score, "timing") if rhythm else None
     preview = render_preview(score, audition, SAMPLE_RATE, original, original_rate, timing=timing)

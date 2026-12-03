@@ -94,32 +94,9 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .selection-chords h2 { font-size: 16px; margin-bottom: 7px; }
 .selection-chords audio { display: block; width: min(100%, 420px); height: 34px; margin: 8px 0; }
 #save-selection-chords { margin-top: 10px; }
-.selection-chord-table { overflow: auto; max-height: 240px; }
-.selection-chord-table table { width: 100%; border-spacing: 0; text-align: left; font-size: 13px; }
-.selection-chord-table :is(th, td) { padding: 7px 8px; border-bottom: 1px solid var(--edge); }
-.selection-chord-table th { position: sticky; top: 0; color: var(--muted); background: var(--paper); }
-.selection-chord-table td:first-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.selection-chord-table td:nth-child(2) { color: var(--teal); font-weight: 700; }
-.selection-chord-table [data-status="uncertain"] td:nth-child(2) { color: var(--amber); }
-.selection-chord-table [data-status="none"] td:nth-child(2) { color: var(--muted); }
-.chord-audition {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0 10px;
-  padding: 8px 10px; border: 1px solid #d2e1d6; border-radius: 8px; background: #f3f7ef;
-}
-.notation-panel > .chord-audition { position: sticky; top: 8px; z-index: 2; }
-.chord-audition-range { color: #254b40; font-weight: 650; font-size: 12px; font-variant-numeric: tabular-nums; }
-.chord-audition-actions { display: flex; flex-wrap: wrap; gap: 5px; }
-.chord-audition-actions select { border: 1px solid #c8d7ca; border-radius: 6px; color: var(--ink); background: #fffef9; font: inherit; font-size: 12px; }
-.chord-audition-actions .button { min-height: 32px; padding: 4px 8px; font-size: 12px; }
-.chord-audition-actions .button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px #7aa291; }
-.chord-audition-status { color: var(--muted); font-size: 12px; line-height: 1.4; }
-.chord-audition-status:empty { display: none; }
-.chord-audition-status[data-state="failed"] { color: #9c391e; }
-.chord-entry {
-  max-width: 100%; padding: 3px 5px; border: 1px solid transparent; border-radius: 4px;
-  color: inherit; background: transparent; text-align: left; line-height: 1.4;
-}
-.chord-entry:hover, .chord-entry[aria-pressed="true"] { border-color: #97b5a5; background: #e5f1e7; }
+.chord-chart { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 0; list-style: none; padding: 0; margin: 8px 0 0; }
+.chord-chart:empty { display: none; }
+.chord-chart li { padding: 3px 12px; border-left: 1px solid var(--edge); }
 .history-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .history-heading h2 { font-size: 16px; }
 .history-heading .button { min-height: 30px; }
@@ -173,13 +150,9 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .notation-panel { grid-column: 1; grid-row: 1; min-width: 0; }
 .score-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 9px; }
 .score-tools .button { min-height: 34px; }
-.score-tools progress { width: 70px; height: 8px; accent-color: var(--teal); }
-.score-tool-status, .chord-results { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.score-tool-status { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .score-tool-status:not(:empty) { margin-bottom: 8px; }
 .score-tool-status[data-state="failed"] { color: #9c391e; }
-.chord-results { margin-bottom: 9px; }
-.chord-results summary { width: fit-content; color: var(--teal); }
-.chord-results ol { max-height: 11em; overflow-y: auto; margin: 4px 0; padding-left: 24px; }
 .symbols:has(.score-slot) { align-items: flex-end; }
 .score-slot { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
 .score-slot .token { flex: none; }
@@ -205,15 +178,6 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .lyric-syllable[data-lyric-position] {
   background: #f9e9ca; color: #704815; border-radius: 4px;
 }
-.chord-marks { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; min-height: calc(var(--chord-rows, 1) * 25px); }
-.chord-symbol {
-  position: relative; left: var(--chord-offset); transform: translateX(calc(0% - var(--chord-offset)));
-  padding: 1px 4px; margin-bottom: 3px; border: 1px solid transparent; border-radius: 4px; color: var(--teal); background: #e5f1e7;
-  font: 700 12px/1.45 Consolas, monospace; white-space: nowrap;
-}
-.chord-symbol[data-status="uncertain"] { color: var(--amber); background: #fbefd9; }
-.chord-symbol[data-status="none"] { color: var(--muted); background: #f2f1e8; }
-.chord-symbol:hover, .chord-symbol[aria-pressed="true"] { border-color: currentColor; }
 .legend { font-size: 12px; color: var(--muted); margin: 0 0 9px; line-height: 1.7; }
 #measures { cursor: grab; user-select: none; touch-action: pan-y pinch-zoom; }
 #measures:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; }

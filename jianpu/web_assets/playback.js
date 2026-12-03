@@ -73,7 +73,7 @@ export class ScorePlayback {
     measures.addEventListener("pointerdown", (event) => {
       if (!event.isPrimary || event.button !== 0) return;
       this.suppressClick = false;
-      if (event.target.closest("button[data-chord-index], button[data-lyric-id]")) return;
+      if (event.target.closest("button[data-lyric-id]")) return;
       if (this.target) this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
     });
     window.addEventListener("pointermove", (event) => this.dragTo(event));

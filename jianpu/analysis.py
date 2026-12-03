@@ -12,7 +12,7 @@ import numpy as np
 import soundfile as sf
 
 from . import pipeline
-from .chords import CHORD_STEP, ChordError, ChordProfiles, accompaniment_profiles, chord_edges, decode_chords
+from .chords import BarGrid, CHORD_STEP, ChordError, ChordProfiles, accompaniment_profiles, chord_edges, decode_measures
 from .melody import Note
 from .stems import StemCache, Stems
 
@@ -73,7 +73,7 @@ class SongAnalysis:
         left, right = self.window_bounds(index)
         return self.stem_cache.load(self.decoded, left, right, mix=mix)
 
-    def chords(self, first: int, last: int, *, source_offset_s: float = 0.0) -> dict:
+    def chords(self, first: int, last: int, *, score: dict | None = None) -> dict:
         first_index = first // WINDOW_FRAMES
         last_index = (last - 1) // WINDOW_FRAMES
         batches = []
@@ -101,9 +101,16 @@ class SongAnalysis:
             start = (first - offset) // CHORD_STEP
             stop = (last - offset + CHORD_STEP - 1) // CHORD_STEP
             profiles = ChordProfiles(*(np.concatenate(field)[start:stop] for field in zip(*batches, strict=True)))
-            edges = chord_edges(first, last) / pipeline.SAMPLE_RATE + source_offset_s
+            edges = (chord_edges(first, last) - first) / pipeline.SAMPLE_RATE
             LOGGER.info("和弦特征提取 %.2f 秒，计算 %d 个窗口。", feature_seconds, computed)
-            return decode_chords(profiles, edges)
+            if score is None:
+                rhythm = self.beat_map().selection(first / pipeline.SAMPLE_RATE, last / pipeline.SAMPLE_RATE)
+                grid = BarGrid.from_rhythm(rhythm, edges[-1])
+            else:
+                grid = BarGrid.from_score(score)
+            return decode_measures(profiles, edges, grid, score)
+        except ChordError:
+            raise
         except Exception as error:
             LOGGER.warning("Could not analyze accompaniment", exc_info=True)
             raise ChordError("伴奏和弦识别失败。请确认分轨模型可用，或换一段音频重试。") from error

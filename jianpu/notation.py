@@ -206,6 +206,20 @@ def group_phrases(notes: list[dict], review: list[dict], pause_s: float) -> list
     return phrases
 
 
+def measure_spans(rhythm: Rhythm, first_tick: int, last_tick: int, duration: float) -> list[dict]:
+    measures = []
+    for index in range(first_tick // rhythm.bar_ticks, (last_tick - 1) // rhythm.bar_ticks + 1):
+        full_start = index * rhythm.bar_ticks
+        full_end = full_start + rhythm.bar_ticks
+        measures.append({
+            "number": len(measures) + 1,
+            "start_tick": max(first_tick, full_start), "end_tick": min(last_tick, full_end),
+            "partial_start": (rhythm.time_at_tick(full_start) < -1e-6 if rhythm.beat_times_s else first_tick > full_start),
+            "partial_end": (rhythm.time_at_tick(full_end) > duration + 1e-6 if rhythm.beat_times_s else last_tick < full_end),
+        })
+    return measures
+
+
 def build_score(
     source: str, segment: dict, notes: list[Note], audio=None, sample_rate: int | None = None, *,
     rhythm: Rhythm | None = None, algorithm_version: str | None = None, melody_review=(), tempo_candidates=(),
@@ -236,16 +250,7 @@ def build_score(
         if len(pitched) == len(indexed):
             break
 
-    measures = []
-    for index in range(first_tick // rhythm.bar_ticks, (last_tick - 1) // rhythm.bar_ticks + 1):
-        full_start = index * rhythm.bar_ticks
-        full_end = full_start + rhythm.bar_ticks
-        measures.append({
-            "number": len(measures) + 1,
-            "start_tick": max(first_tick, full_start), "end_tick": min(last_tick, full_end),
-            "partial_start": (rhythm.time_at_tick(full_start) < -1e-6 if modern else first_tick > full_start),
-            "partial_end": (rhythm.time_at_tick(full_end) > duration + 1e-6 if modern else last_tick < full_end),
-        })
+    measures = measure_spans(rhythm, first_tick, last_tick, duration)
     general_review = []
     if key["uncertain"]:
         general_review.append({"code": "key_uncertain", "message": "音高对调性的提示不够集中，请确认调号。"})

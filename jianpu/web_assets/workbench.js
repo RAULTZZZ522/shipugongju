@@ -1,5 +1,4 @@
 import { algorithmLabel, ScorePractice } from "./practice.js";
-import { ChordPlayback, chordButton, chordLabel, chordResultStatus } from "./chord-playback.js";
 
 const byId = (id) => document.getElementById(id);
 const track = byId("source-audio");
@@ -14,7 +13,7 @@ const phaseText = {
   decode: "正在截取选段",
   separate: "正在分离人声",
   transcribe: "正在识别主唱旋律",
-  score: "正在生成并保存简谱",
+  score: "正在排谱并识别各小节的和弦",
   complete: "简谱已生成",
 };
 
@@ -31,15 +30,6 @@ let historyRevision = 0;
 let openingHistoryId = null;
 let deletingHistoryId = null;
 
-const selectionChordPlayback = new ChordPlayback(byId("selection-chords"), byId("selection-chord-audition"), {
-  clock,
-  onPlay: () => {
-    track.pause();
-    selectionChordAudio.pause();
-    practice.pauseAll();
-  },
-});
-
 const practice = new ScorePractice({
   request,
   clock,
@@ -47,7 +37,6 @@ const practice = new ScorePractice({
   onPlay: () => {
     track.pause();
     selectionChordAudio.pause();
-    selectionChordPlayback.pause();
   },
 });
 
@@ -102,9 +91,7 @@ function clearSelectionChords() {
   selectionChordRequest?.abort();
   selectionChordRequest = null;
   selectionChordResult = null;
-  selectionChordPlayback.clear();
   byId("selection-chords").hidden = true;
-  byId("selection-chord-results").hidden = true;
   byId("selection-chord-list").replaceChildren();
   byId("selection-chord-source").hidden = true;
   selectionChordAudio.hidden = true;
@@ -116,26 +103,10 @@ function clearSelectionChords() {
   selectionChordStatus("");
 }
 
-function renderSelectionChords(segments, chordAudioUrl) {
-  const rows = document.createDocumentFragment();
-  for (const [index, segment] of segments.entries()) {
-    const row = document.createElement("tr");
-    row.dataset.status = segment.status;
-    const range = clock(segment.source_start_s) + "–" + clock(segment.source_end_s);
-    const label = chordLabel(segment);
-    const button = chordButton(index, label, "chord-entry");
-    button.setAttribute("aria-label", label + " · 原歌 " + range);
-    row.insertCell().textContent = range;
-    row.insertCell().append(button);
-    row.insertCell().textContent = segment.alternatives.join("、");
-    row.insertCell().textContent = segment.review_cues?.join("、") || "";
-    rows.append(row);
-  }
-  byId("selection-chord-list").replaceChildren(rows);
+function renderSelectionChords(result) {
+  byId("selection-chord-list").innerHTML = result.measures_html;
   byId("selection-chords").hidden = false;
-  byId("selection-chord-results").hidden = false;
-  selectionChordPlayback.setTimeline(segments, chordAudioUrl);
-  selectionChordStatus(chordResultStatus(segments), "ready");
+  selectionChordStatus(result.chord_error || "", result.chord_error ? "failed" : "");
 }
 
 async function identifySelectionChords() {
@@ -145,16 +116,15 @@ async function identifySelectionChords() {
   selectionChordRequest = pending;
   setControls();
   byId("selection-chords").hidden = false;
-  byId("selection-chord-results").hidden = true;
-  selectionChordStatus("正在识别伴奏和弦…", "loading");
+  selectionChordStatus("正在按小节识别和弦…", "loading");
   try {
-    const { id, segments, chord_audio_url } = await request("/api/selection/chords", {
+    const result = await request("/api/selection/chords", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ song_id: song.id, ...selection }), signal: pending.signal,
     });
     if (selectionChordRequest !== pending) return;
-    selectionChordResult = { id, segments, saved: false };
-    renderSelectionChords(segments, chord_audio_url);
+    selectionChordResult = { id: result.id, saved: false };
+    renderSelectionChords(result);
   } catch (error) {
     if (selectionChordRequest === pending) selectionChordStatus(error.message, "failed");
   } finally {
@@ -175,7 +145,7 @@ async function saveSelectionChords() {
     await request("/api/selection/chords/" + result.id, { method: "POST" });
     if (selectionChordResult === result) {
       result.saved = true;
-      selectionChordStatus("已保存到练习历史。" + chordResultStatus(result.segments), "ready");
+      selectionChordStatus("已保存到练习历史。", "ready");
     }
     refreshHistory();
   } catch (error) {
@@ -292,9 +262,9 @@ async function openHistory(practiceId, kind) {
     const result = await request(url);
     if (token !== revision) return;
     if (chordsOnly) {
-      const { song_name, selection: { start_s, end_s }, chords: { segments }, original_url, chord_audio_url } = result;
-      selectionChordResult = { id: practiceId, segments, saved: true, fromHistory: true };
-      renderSelectionChords(segments, chord_audio_url);
+      const { song_name, selection: { start_s, end_s }, original_url } = result;
+      selectionChordResult = { id: practiceId, saved: true, fromHistory: true };
+      renderSelectionChords(result);
       const source = byId("selection-chord-source");
       source.textContent = song_name + " · 原歌 " + clock(start_s) + "–" + clock(end_s);
       source.hidden = false;
@@ -660,7 +630,6 @@ byId("preview-selection").addEventListener("click", () => {
 track.addEventListener("play", () => {
   if (track.paused) return;
   selectionChordAudio.pause();
-  selectionChordPlayback.pause();
   practice.pauseAll();
   setPlaying(true);
   playFrame = requestAnimationFrame(tickPlayback);
@@ -683,7 +652,6 @@ track.addEventListener("error", () => {
 selectionChordAudio.addEventListener("play", () => {
   if (selectionChordAudio.paused) return;
   track.pause();
-  selectionChordPlayback.pause();
   practice.pauseAll();
 });
 byId("selection-form").addEventListener("submit", submitSelection);

@@ -76,23 +76,17 @@
             <button class="button secondary" id="preview-selection" type="button" disabled>试听选段</button>
             <button class="button primary" id="generate" type="submit" disabled>生成简谱</button>
             <button class="button secondary" id="identify-selection-chords" type="button"
-                    aria-controls="selection-chords" disabled>识别伴奏和弦</button>
+                    aria-controls="selection-chords" disabled>只看小节和弦</button>
           </div>
         </form>
       </section>
     </div>
     <section class="selection-chords" id="selection-chords" aria-labelledby="selection-chords-title" hidden>
-      <h2 id="selection-chords-title">伴奏和弦与时间</h2>
+      <h2 id="selection-chords-title">吉他伴奏和弦</h2>
       <p class="practice-time" id="selection-chord-source" hidden></p>
       <audio id="selection-chord-audio" controls preload="metadata" aria-label="保存的原音选段" hidden></audio>
       <p class="score-tool-status" id="selection-chord-status" role="status"></p>
-      <div class="chord-audition" id="selection-chord-audition" role="group" aria-label="选段和弦试听" hidden></div>
-      <div class="selection-chord-table" id="selection-chord-results" tabindex="0" hidden>
-        <table aria-labelledby="selection-chords-title">
-          <thead><tr><th scope="col">原歌时间</th><th scope="col">和弦</th><th scope="col">备选</th><th scope="col">试听线索</th></tr></thead>
-          <tbody id="selection-chord-list"></tbody>
-        </table>
-      </div>
+      <ol class="chord-chart" id="selection-chord-list" aria-label="各小节的吉他和弦"></ol>
       <button class="button secondary" id="save-selection-chords" type="button" hidden>保存这段</button>
     </section>
     <section class="history-panel" id="history-panel" aria-labelledby="history-title">
@@ -187,16 +181,8 @@
           <div class="score-tools">
             <button class="button secondary" id="identify-lyrics" type="button" aria-controls="measures">识别歌词</button>
             <button class="button secondary" id="refresh-lyrics" type="button" aria-controls="measures" hidden>重新识别歌词</button>
-            <button class="button secondary" id="identify-chords" type="button" aria-controls="chord-results measures">识别伴奏和弦</button>
-            <progress id="chord-progress" aria-label="正在识别伴奏和弦" hidden></progress>
           </div>
           <p id="lyric-status" class="score-tool-status" role="status"></p>
-          <p id="chord-status" class="score-tool-status" role="status"></p>
-          <div class="chord-audition" id="score-chord-audition" role="group" aria-label="谱面和弦试听" hidden></div>
-          <details id="chord-results" class="chord-results" hidden>
-            <summary>和弦与时间</summary>
-            <ol id="chord-list"></ol>
-          </details>
           <p class="legend" id="score-legend">拖动简谱可跳到想听的位置。0 表示停一下，数字上方的点表示唱高些，下方的点表示唱低些。</p>
           <div class="measures" id="measures" tabindex="0" role="group" aria-label="简谱" aria-describedby="score-legend"
                aria-keyshortcuts="ArrowLeft ArrowRight Home End"></div>
@@ -209,19 +195,5 @@
       </div>
     </section>
   </main>
-  <template id="chord-audition-template">
-    <p class="chord-audition-range" data-chord-range></p>
-    <div class="chord-audition-actions">
-      <select data-chord-radius aria-label="和弦试听范围">
-        <option value="0">整段和弦</option>
-        <option value="750">换点前后</option>
-      </select>
-      <button class="button primary" type="button" data-chord-track="accompaniment" aria-pressed="false">听伴奏</button>
-      <button class="button secondary" type="button" data-chord-track="original" aria-pressed="false">听原曲</button>
-      <button class="button secondary" type="button" data-chord-pause disabled>暂停</button>
-    </div>
-    <p class="chord-audition-status" data-chord-playback-status role="status"></p>
-    <audio preload="none" hidden></audio>
-  </template>
 </body>
 </html>

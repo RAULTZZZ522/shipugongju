@@ -9,7 +9,6 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from io import BytesIO
 from pathlib import Path
 from shutil import rmtree
 from tempfile import TemporaryDirectory, mkdtemp
@@ -25,7 +24,7 @@ from .analysis import ALGORITHM_VERSION, SongAnalysis
 from .chords import CHORD_ALGORITHM_VERSION, ChordError
 from .history import HistoryError, PracticeHistory, SavedChordPractice
 from .pipeline import SAMPLE_RATE, TranscriptionError, decode_clip, transcribe
-from .practice import PracticeError, ScorePractice, read_audio_slice, wav_stream
+from .practice import PracticeError, ScorePractice
 from .score import generate_score
 from .stems import StemCache, saved_excerpt_bounds
 
@@ -61,7 +60,6 @@ class AudioExcerpt:
     frames: int
     first: int
     last: int
-    source_offset_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -69,7 +67,7 @@ class SelectionChords:
     song: Song
     first: int
     last: int
-    timeline: dict
+    chart: dict
 
 
 @dataclass(frozen=True)
@@ -82,10 +80,8 @@ class ChordPractice:
             "id": practice_id,
             "song_name": self.saved.song_name,
             "selection": {"start_s": self.saved.start_s, "end_s": self.saved.end_s},
-            "chords": self.saved.chords,
             "original_url": f"/media/selection/chords/{practice_id}.wav",
             "accompaniment_url": f"/media/selection/chords/{practice_id}/accompaniment.wav",
-            "chord_audio_url": f"/media/selection/chords/{practice_id}",
         }
 
 
@@ -232,13 +228,12 @@ class Workbench:
         with self.lock:
             result = self.selection_chords.get(practice_id)
         if result is None:
-            timeline = self.song_chords(song, first, last)
+            chart = self.chord_chart(AudioExcerpt(song.path, song.frames, first, last))
             with self.lock:
-                result = self.selection_chords.setdefault(practice_id, SelectionChords(song, first, last, timeline))
+                result = self.selection_chords.setdefault(practice_id, SelectionChords(song, first, last, chart))
         return {
-            **result.timeline, "id": practice_id,
+            **result.chart, "id": practice_id,
             "accompaniment_url": f"/media/selection/chords/{practice_id}/accompaniment.wav",
-            "chord_audio_url": f"/media/selection/chords/{practice_id}",
         }
 
     def save_selection_chords(self, practice_id: str) -> None:
@@ -247,7 +242,7 @@ class Workbench:
         if result is None:
             raise InputError("请先识别这段伴奏和弦，再保存。")
         saved = SavedChordPractice(
-            result.song.name, result.first / SAMPLE_RATE, result.last / SAMPLE_RATE, result.timeline,
+            result.song.name, result.first / SAMPLE_RATE, result.last / SAMPLE_RATE, result.chart,
         )
         try:
             with TemporaryDirectory(prefix="chord-clip-", dir=self.root) as directory:
@@ -276,13 +271,34 @@ class Workbench:
             practice = self._open_practice(practice_id)
             return practice if isinstance(practice, ChordPractice) else None
 
-    def song_chords(self, song: Song, first: int, last: int) -> dict:
-        return self.chord_timeline(AudioExcerpt(song.path, song.frames, first, last))
+    def chord_practice_response(self, practice_id: str) -> dict | None:
+        practice = self.get_chord_practice(practice_id)
+        if practice is None:
+            return None
+        saved = practice.saved
+        if saved.chords.get("algorithm_version") == CHORD_ALGORITHM_VERSION:
+            return {**practice.response(practice_id), "chords": saved.chords}
+        try:
+            excerpt = self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s)
+            chart = self.chord_chart(excerpt)
+        except (ChordError, PracticeError) as error:
+            # The retained source is still playable when the new chart cannot be generated.
+            return {**practice.response(practice_id), "chord_error": str(error)}
+        with self.lock:
+            current = self.practices.get(practice_id)
+            if current is practice:
+                if not self.history.update_chord_chart(practice_id, chart):
+                    return None
+                current = ChordPractice(practice.original, replace(saved, chords=chart))
+                self.practices[practice_id] = current
+            if isinstance(current, ChordPractice):
+                return {**current.response(practice_id), "chords": current.saved.chords}
+        return None
 
-    def chord_timeline(self, excerpt: AudioExcerpt) -> dict:
+    def chord_chart(self, excerpt: AudioExcerpt, score: dict | None = None) -> dict:
         return self.audio_operation(
-            "识别伴奏和弦", excerpt,
-            lambda analysis: analysis.chords(excerpt.first, excerpt.last, source_offset_s=excerpt.source_offset_s),
+            "按小节识别吉他和弦", excerpt,
+            lambda analysis: analysis.chords(excerpt.first, excerpt.last, score=score),
         )
 
     def practice_excerpt(self, practice_id: str, original: Path, start_s: float, end_s: float) -> AudioExcerpt:
@@ -297,14 +313,15 @@ class Workbench:
             frames, last = saved_excerpt_bounds(original, start_s, end_s)
         except TranscriptionError as error:
             raise PracticeError(str(error)) from error
-        return AudioExcerpt(original, frames, 0, last, start_s)
+        return AudioExcerpt(original, frames, 0, last)
 
-    def practice_chords(self, practice_id: str, original: Path, start_s: float, end_s: float) -> dict:
+    def practice_chords(self, practice_id: str, original: Path, score: dict) -> dict:
+        segment = score["segment"]
         try:
-            excerpt = self.practice_excerpt(practice_id, original, start_s, end_s)
+            excerpt = self.practice_excerpt(practice_id, original, segment["start_s"], segment["end_s"])
         except PracticeError as error:
             raise ChordError(str(error)) from error
-        return self.chord_timeline(excerpt)
+        return self.chord_chart(excerpt, score)
 
     def practice_track(
         self, practice_id: str, original: Path, start_s: float, end_s: float, *, vocals: bool,
@@ -312,51 +329,18 @@ class Workbench:
         excerpt = self.practice_excerpt(practice_id, original, start_s, end_s)
         return self.separated_track(excerpt, vocals=vocals)
 
-    def selection_chord_source(self, practice_id: str) -> tuple[AudioExcerpt, dict] | None:
+    def selection_accompaniment(self, practice_id: str) -> np.ndarray | None:
         with self.lock:
             selection = self.selection_chords.get(practice_id)
         if selection is not None:
             excerpt = AudioExcerpt(selection.song.path, selection.song.frames, selection.first, selection.last)
-            return excerpt, selection.timeline
-        practice = self.get_chord_practice(practice_id)
-        if practice is None:
-            return None
-        saved = practice.saved
-        return self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s), saved.chords
-
-    def selection_accompaniment(self, practice_id: str) -> np.ndarray | None:
-        source = self.selection_chord_source(practice_id)
-        return self.separated_track(source[0], vocals=False) if source is not None else None
-
-    def score_chord_audio(self, practice: ScorePractice, index: int, mode: str, radius_ms: int = 0) -> BytesIO:
-        snapshot = practice.view()
-        if snapshot.chords is None:
-            raise PracticeError("请先识别伴奏和弦。")
-        segment = snapshot.score["segment"]
-        excerpt = self.practice_excerpt(
-            practice.id, practice.original, segment["start_s"], segment["end_s"],
-        )
-        return self.chord_audio(excerpt, snapshot.chords, index, mode, radius_ms)
-
-    def chord_audio(self, excerpt: AudioExcerpt, timeline: dict, index: int, mode: str, radius_ms: int = 0) -> BytesIO:
-        segments = timeline["segments"]
-        if not 0 <= index < len(segments):
-            raise PracticeError("找不到这段和弦，请重新打开练习。")
-        segment = segments[index]
-        start, end = (
-            round((segment[f"source_{side}_s"] - excerpt.source_offset_s) * SAMPLE_RATE)
-            for side in ("start", "end")
-        )
-        if radius_ms:
-            radius = round(radius_ms * SAMPLE_RATE / 1000)
-            start, end = start - radius, start + radius
-        first, last = max(excerpt.first, start), min(excerpt.last, end)
-        if last <= first:
-            raise PracticeError("这段和弦没有可试听的声音。")
-        if mode == "original":
-            return read_audio_slice(excerpt.path, first, last)
-        clip = replace(excerpt, first=first, last=last)
-        return wav_stream(self.separated_track(clip, vocals=False))
+        else:
+            practice = self.get_chord_practice(practice_id)
+            if practice is None:
+                return None
+            saved = practice.saved
+            excerpt = self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s)
+        return self.separated_track(excerpt, vocals=False)
 
     def separated_track(self, excerpt: AudioExcerpt, *, vocals: bool) -> np.ndarray:
         try:
@@ -448,10 +432,9 @@ class Workbench:
             if isinstance(saved, SavedChordPractice):
                 practice = ChordPractice(source, saved)
             else:
-                start_s, end_s = (saved.score["segment"][key] for key in ("start_s", "end_s"))
                 practice = ScorePractice(
                     destination, self.history, job_id, saved=saved,
-                    analyze_accompaniment=lambda: self.practice_chords(job_id, source, start_s, end_s),
+                    analyze_accompaniment=lambda score: self.practice_chords(job_id, source, score),
                 )
                 practice.render_audio()
             self.practices[job_id] = practice
@@ -482,17 +465,17 @@ class Workbench:
                 )
                 self.advance(job, "score")
                 score_started = perf_counter()
-                generate_score(transcription / "result.json", staging / "score")
+                generate_score(
+                    transcription / "result.json", staging / "score",
+                    analyze_accompaniment=lambda score: analysis.chords(job.start_frame, job.end_frame, score=score),
+                )
                 score_time = perf_counter() - score_started
                 retained = staging / "recognition"
                 retained.mkdir()
                 for name in ("original.wav", "result.json"):
                     (transcription / name).rename(retained / name)
                 staging.rename(destination)
-            practice = ScorePractice(
-                destination, self.history, job.id,
-                analyze_accompaniment=lambda: self.song_chords(job.song, job.start_frame, job.end_frame),
-            )
+            practice = ScorePractice(destination, self.history, job.id)
             with self.lock:
                 if self.jobs.get(job.id) is not job:
                     return

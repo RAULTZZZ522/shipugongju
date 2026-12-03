@@ -18,13 +18,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from .chords import CHORD_ALGORITHM_VERSION, ChordError, chords_on_score
+from .chords import ChordError
 from .history import HistoryConflict, HistoryError
 from .lyrics import display_lyrics, lyrics_need_update
 from .pipeline import SAMPLE_RATE
 from .practice import EditConflict, PracticeDeleted, PracticeError, PracticeSnapshot, ScorePractice, wav_stream
 from .score import score_frame
-from .score_preview import render_measure, render_phrase
+from .score_preview import measure_heading, render_measure, render_phrase
 from .workbench import InputError, Workbench
 
 
@@ -36,7 +36,6 @@ STATIC = {
     "/workbench.js": (ASSETS / "workbench.js", "text/javascript; charset=utf-8"),
     "/practice.js": (ASSETS / "practice.js", "text/javascript; charset=utf-8"),
     "/playback.js": (ASSETS / "playback.js", "text/javascript; charset=utf-8"),
-    "/chord-playback.js": (ASSETS / "chord-playback.js", "text/javascript; charset=utf-8"),
     "/score_notation.css": (HERE / "score_notation.css", "text/css; charset=utf-8"),
 }
 ID = r"([0-9a-f]{64})"
@@ -44,13 +43,10 @@ HISTORY_ITEM = re.compile(rf"/api/history/{ID}")
 SELECTION_CHORD_API = re.compile(rf"/api/selection/chords/{ID}")
 SELECTION_CHORD_MEDIA = re.compile(rf"/media/selection/chords/{ID}\.wav")
 SELECTION_ACCOMPANIMENT_MEDIA = re.compile(rf"/media/selection/chords/{ID}/accompaniment\.wav")
-CHORD_CLIP = r"([0-9]{1,8})/(original|accompaniment)\.wav"
-SELECTION_CHORD_CLIP = re.compile(rf"/media/selection/chords/{ID}/{CHORD_CLIP}")
 SONG_MEDIA = re.compile(rf"/media/songs/{ID}\.wav")
 JOB_API = re.compile(rf"/api/jobs/{ID}(/score)?")
-JOB_ACTION = re.compile(rf"/api/jobs/{ID}/(edit|save|chords|lyrics)")
+JOB_ACTION = re.compile(rf"/api/jobs/{ID}/(edit|save|lyrics)")
 JOB_MEDIA = re.compile(rf"/media/jobs/{ID}/(original|score|timing|accompaniment)\.wav")
-SCORE_CHORD_CLIP = re.compile(rf"/media/jobs/{ID}/chords/{CHORD_CLIP}")
 PHRASE_MEDIA = re.compile(rf"/media/jobs/{ID}/phrases/(p[0-9]+)/(original|score|timing)\.wav")
 NOTE_MEDIA = re.compile(rf"/media/jobs/{ID}/notes/(n[0-9]+)\.wav")
 MEDIA_RANGE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
@@ -156,7 +152,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise InputError("请先选择一首歌。")
             start_s, end_s = params.get("start_s"), params.get("end_s")
             if path == "/api/selection/chords":
-                self.send_json(workbench.identify_selection_chords(song, start_s, end_s))
+                result = workbench.identify_selection_chords(song, start_s, end_s)
+                self.show_chord_chart(result, result)
             else:
                 job = workbench.submit(song, start_s, end_s)
                 self.send_json(job, 200 if job["state"] == "complete" else 202)
@@ -170,10 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 practice = workbench.get_practice(match[1])
                 if practice is not None:
-                    if match[2] == "chords":
-                        params = self.parameters("和弦识别请求有误，请重试。")
-                        self.send_json(practice.identify_chords(params.get("version")))
-                        return
+                    practice.score_with_chords()
                     if match[2] == "edit":
                         params = self.parameters("修改信息有误，请重新选择。")
                         snapshot = practice.edit(params.get("version"), params.get("action"),
@@ -212,9 +206,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         match = SELECTION_CHORD_API.fullmatch(path)
         if match:
-            practice = workbench.get_chord_practice(match[1])
-            if practice is not None:
-                self.send_json(practice.response(match[1]))
+            result = workbench.chord_practice_response(match[1])
+            if result is not None:
+                self.show_chord_chart(result, result.get("chords"))
                 return
         match = SELECTION_CHORD_MEDIA.fullmatch(path)
         if match:
@@ -227,13 +221,6 @@ class Handler(BaseHTTPRequestHandler):
             audio = workbench.selection_accompaniment(match[1])
             if audio is not None:
                 self.send_wav(wav_stream(audio))
-                return
-        match = SELECTION_CHORD_CLIP.fullmatch(path)
-        if match:
-            source = workbench.selection_chord_source(match[1])
-            if source is not None:
-                excerpt, chords = source
-                self.send_wav(workbench.chord_audio(excerpt, chords, int(match[2]), match[3], self.chord_radius(query)))
                 return
         match = SONG_MEDIA.fullmatch(path)
         if match:
@@ -253,12 +240,6 @@ class Handler(BaseHTTPRequestHandler):
                         self.media_version(practice, query), mode,
                     )
                     self.send_file(media, "audio/wav", audio=True)
-                return
-        match = SCORE_CHORD_CLIP.fullmatch(path)
-        if match:
-            practice = workbench.get_practice(match[1])
-            if practice is not None:
-                self.send_wav(workbench.score_chord_audio(practice, int(match[2]), match[3], self.chord_radius(query)))
                 return
         phrase_match = PHRASE_MEDIA.fullmatch(path)
         note_match = NOTE_MEDIA.fullmatch(path)
@@ -282,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
             if match[2]:
                 practice = workbench.get_practice(match[1])
                 if practice is not None:
-                    self.show_score(match[1], practice.view())
+                    self.show_score(match[1], practice.score_with_chords())
                     return
                 if job is not None:
                     self.send_json({"error": "简谱还没有生成。"}, 409)
@@ -302,12 +283,11 @@ class Handler(BaseHTTPRequestHandler):
         with stream:
             self.send_stream(stream, stream.getbuffer().nbytes, "audio/wav", audio=True)
 
-    @staticmethod
-    def chord_radius(query: str) -> int:
-        value = parse_qs(query, keep_blank_values=True).get("radius_ms", ["0"])[0]
-        if not re.fullmatch("[0-9]{1,4}", value) or int(value) > 2000:
-            raise InputError("换点试听范围无效。请重新选择。")
-        return int(value)
+    def show_chord_chart(self, result: dict, chart: dict | None) -> None:
+        measures = chart["measures"] if chart else ()
+        self.send_json({
+            **result, "measures_html": "".join(f"<li>{measure_heading(measure)}</li>" for measure in measures)
+        })
 
     def media_version(self, practice: ScorePractice, query: str) -> int:
         requested = parse_qs(query, keep_blank_values=True).get("v")
@@ -334,8 +314,6 @@ class Handler(BaseHTTPRequestHandler):
             "undo_label": snapshot.undo_label,
             "lyrics": display_lyrics(snapshot.lyrics, score),
             "lyrics_can_update": lyrics_need_update(snapshot.lyrics),
-            "chords": chords_on_score(snapshot.chords, score) if snapshot.chords is not None else None,
-            "chords_can_update": bool(snapshot.chords and snapshot.chords.get("algorithm_version") != CHORD_ALGORITHM_VERSION),
             "save": snapshot.save_status,
             "measures_html": "".join(
                 render_measure(measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],
@@ -348,7 +326,6 @@ class Handler(BaseHTTPRequestHandler):
             ),
             "original_url": f"/media/jobs/{job_id}/original.wav",
             "accompaniment_url": f"/media/jobs/{job_id}/accompaniment.wav",
-            "chord_audio_url": f"/media/jobs/{job_id}/chords",
             "audition_url": quantized,
             "audition_modes": modes,
         })

@@ -1,6 +1,8 @@
 .measures { display: flex; flex-wrap: wrap; row-gap: 10px; }
 .measure { flex: 1 1 auto; width: max-content; min-width: min(100%, 214px); max-width: 100%; padding: 9px 9px 5px 12px; border-left: 1px solid #a0aaa5; border-bottom: 1px solid var(--edge); }
 .bar-label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.bar-chords { margin-top: 3px; color: var(--teal); font: 700 16px/1.4 "Cascadia Mono", Consolas, monospace; white-space: nowrap; }
+.chord-change { color: var(--muted); font-weight: 400; }
 .symbols { display: flex; flex-wrap: wrap; align-items: center; min-height: 72px; padding: 4px 2px; }
 .token { position: relative; flex: 1 0 auto; display: inline-flex; justify-content: center; min-width: 19px; padding: 0 2px; }
 .token:target { background: #e2f1ea; outline: 2px solid var(--teal); }

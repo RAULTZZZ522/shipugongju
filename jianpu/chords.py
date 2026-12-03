@@ -1,21 +1,24 @@
-"""Decode accompaniment harmony on the recording's time axis."""
+"""Choose one or two guitar accompaniment chords for each measure."""
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
+from math import ceil, floor
 from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
 from scipy import ndimage, signal
 
-from .notation import MAJOR_NAMES, MINOR_NAMES
+from .notation import MAJOR_NAMES, MINOR_NAMES, measure_spans
 from .pipeline import SAMPLE_RATE, TranscriptionError
-from .rhythm import anchored_tick
+from .rhythm import Rhythm, anchored_time
 from .stems import saved_excerpt_bounds
 
 
 CHORD_STEP = SAMPLE_RATE // 20
-CHORD_ALGORITHM_VERSION = "accompaniment-v2"
+CHORD_ALGORITHM_VERSION = "guitar-bars-v1"
 RATE = SAMPLE_RATE // 2
 HOP = 512
 KINDS = ("", "m", "7")
@@ -28,8 +31,7 @@ TRIADS = np.array([pitches[:3] for pitches in PITCHES])
 SEVENTHS = (TRIADS[:, 0] + 10) % 12
 IS_SEVENTH = np.array([len(pitches) == 4 for pitches in PITCHES])
 MASKS = np.array([[pitch in chord for pitch in range(12)] for chord in PITCHES], dtype=float)
-NO_CHORD = len(NAMES)
-UNCLEAR = NO_CHORD + 1
+LOGGER = logging.getLogger(__name__)
 
 
 class ChordError(ValueError):
@@ -42,7 +44,6 @@ class ChordProfiles(NamedTuple):
     other_tonal_rms: np.ndarray
     bass_tonal_rms: np.ndarray
     interference_rms: np.ndarray
-    vocal_rms: np.ndarray
 
 
 def chord_edges(first: int, last: int) -> np.ndarray:
@@ -135,161 +136,189 @@ def accompaniment_profiles(
     # A loud vocal or drum stem can also leave a nearly inaudible tonal residue.
     vocal_rms = stem_rms(vocals, edges)
     interference = np.maximum(vocal_rms, stem_rms(drums, edges))
-    return ChordProfiles(chroma.astype("float32"), low.astype("float32"), other_rms, bass_rms, interference, vocal_rms)
+    return ChordProfiles(chroma.astype("float32"), low.astype("float32"), other_rms, bass_rms, interference)
 
 
-def audio_fit(chroma: np.ndarray, bass: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def audio_fit(chroma: np.ndarray, bass: np.ndarray) -> np.ndarray:
     tones = np.maximum(chroma, 0.20 * bass)
     support = np.minimum(tones[:, TRIADS] / 0.14, 1.0).mean(axis=2)
     coverage = chroma @ MASKS.T
     # A dominant seventh needs evidence for both the major third and the seventh.
     seventh_cost = IS_SEVENTH * (0.115 + np.maximum(0, 0.09 - chroma[:, SEVENTHS])
                                  + np.maximum(0, 0.09 - chroma[:, TRIADS[:, 1]]))
-    ranks = (1.55 * coverage + 0.32 * support + 0.18 * bass[:, TRIADS[:, 0]]
+    return (1.55 * coverage + 0.32 * support + 0.18 * bass[:, TRIADS[:, 0]]
              + 0.05 * (bass @ MASKS.T) - seventh_cost)
-    return ranks, tones
 
 
-def best_sequence(scores: np.ndarray, change_cost: np.ndarray) -> np.ndarray:
-    choices = np.arange(scores.shape[1])
-    changing = choices[:, None] != choices
-    history = np.empty(scores.shape, dtype=np.int16)
-    current = scores[0]
-    for index in range(1, len(scores)):
-        choices_at_frame = current[:, None] - change_cost[index] * changing
-        previous = choices_at_frame.argmax(axis=0)
-        current = scores[index] + choices_at_frame[previous, choices]
-        history[index] = previous
-    sequence = np.empty(len(scores), dtype=np.int16)
-    sequence[-1] = current.argmax()
-    for index in range(len(scores) - 1, 0, -1):
-        sequence[index - 1] = history[index, sequence[index]]
-    return sequence
+class BarGrid(NamedTuple):
+    measures: list[dict]
+    pulse_ticks: int
+    time_at_tick: Callable[[int], float]
+
+    @classmethod
+    def from_score(cls, score: dict) -> BarGrid:
+        grid, meter = score["grid"], score["meter"]
+        pulse = grid.get("pulse_ticks", grid["ticks_per_quarter"] * (3 if meter["denominator"] == 8 else 2) // 2)
+
+        def time_at_tick(tick: int) -> float:
+            if len(grid.get("beat_times_s", ())) >= 2:
+                return anchored_time(tick, grid["beat_times_s"], grid["first_beat_tick"], pulse)
+            return meter["downbeat_origin_s"] + tick * grid["seconds_per_tick"]
+
+        return cls(score["measures"], pulse, time_at_tick)
+
+    @classmethod
+    def from_rhythm(cls, rhythm: Rhythm, duration: float) -> BarGrid:
+        first = floor(rhythm.tick_position(0) + 1e-6)
+        last = max(first + 1, ceil(rhythm.tick_position(duration) - 1e-6))
+        return cls(measure_spans(rhythm, first, last, duration), rhythm.pulse_ticks, rhythm.time_at_tick)
 
 
-def decode_chords(profiles: ChordProfiles, edges: np.ndarray) -> dict:
-    chroma, bass, other_rms, bass_rms, interference, vocal_rms = profiles
-    # Compare upper instruments on either side of a potential change, independently of the bass.
-    width = 3
-    padded = np.pad(chroma, ((width, width), (0, 0)), mode="edge")
-    cumulative = np.vstack((np.zeros(12), np.cumsum(padded, axis=0, dtype=float)))
-    at = np.arange(len(chroma)) + width
-    contrast = np.abs(cumulative[at + width] - 2 * cumulative[at] + cumulative[at - width]).sum(axis=1) / width
-    change = np.clip((contrast - 0.16) / 0.58, 0, 1)
-    persistent = ndimage.median_filter(bass, size=(11, 1), mode="nearest")
-    transient = np.maximum(0, bass - persistent)
-    # Keep a fresh bass attack when upper harmony changes with it, even between beats.
-    harmonic_attack = ndimage.maximum_filter1d(change, 5, mode="nearest")
-    root = bass.argmax(axis=1)
-    frames = np.arange(len(bass))
-    root_strength = bass[frames, root]
-    passing = (
-        (root != persistent.argmax(axis=1))
-        & (transient[frames, root] > np.maximum(0.025, 0.18 * root_strength))
-        & (harmonic_attack < 0.5)
-        & (bass_rms >= np.maximum(0.00025, 0.12 * other_rms))
-    )
-    passing = ndimage.binary_opening(passing, structure=np.ones(2, dtype=bool))
-    bass = np.minimum(bass, persistent) + (0.16 + 0.84 * harmonic_attack[:, None]) * transient
-    ranks, tones = audio_fit(chroma, bass)
-    level = np.hypot(other_rms, bass_rms)
-    second_pitch = np.partition(chroma, -2, axis=1)[:, -2]
-    polyphonic = (second_pitch >= 0.105) & (other_rms >= 0.30 * level)
-    triad_support = np.min(tones[:, TRIADS], axis=2).max(axis=1)
-    quiet_harmony = polyphonic & (triad_support >= 0.085)
-    audible = (level >= 0.00025) & ((level >= 0.09 * interference)
-                                   | (quiet_harmony & (level >= 0.022 * interference)))
-    supported = audible & polyphonic
+def melody_chords(score: dict) -> list[list[str]]:
+    """Supply a playable harmony when the entire excerpt lacks backing evidence."""
+    key = score["key"]
+    do = key["do_midi"] % 12
+    prior = np.zeros(len(NAMES))
+    for interval, kind in ((0, 0), (2, 1), (4, 1), (5, 0), (7, 0), (9, 1)):
+        prior[((do + interval) % 12) * len(KINDS) + kind] = 0.18
+    tonic = do * len(KINDS) if key["mode"] == "major" else ((do + 9) % 12) * len(KINDS) + 1
+    prior[tonic] += 0.10
+    notes = [event for event in score["events"] if event["kind"] == "note"]
+    previous = int(prior.argmax())
+    result = []
+    note_index = 0
+    for bar in score["measures"]:
+        start, end = bar["start_tick"], bar["end_tick"]
+        pitches = np.zeros(12)
+        while note_index < len(notes):
+            note = notes[note_index]
+            left = note["start_tick"]
+            right = left + note["duration_ticks"]
+            if left >= end:
+                break
+            pitches[note["midi"] % 12] += max(0, min(end, right) - max(start, left))
+            if right > end:
+                break
+            note_index += 1
+        if pitches.sum():
+            scores = MASKS @ (pitches / pitches.sum()) + prior - 0.28 * IS_SEVENTH
+            scores[previous] += 0.06
+            previous = int(scores.argmax())
+        result.append([NAMES[previous]])
+    return result
 
-    change_cost = 1.0 - 0.72 * change
-    scores = ranks - ranks.max(axis=1, keepdims=True)
-    scores -= np.where(supported, 0.0, np.where(audible, 0.49, 1.07))[:, None]
-    silence = np.where(audible, -0.92, 0.13)
-    unclear = np.where(audible & ~polyphonic, 0.12, -0.65)
-    scores = np.column_stack((scores, silence, unclear))
-    weights = np.diff(edges)
-    # Emissions integrate duration in units of 100 ms, including clipped end frames.
-    sequence = best_sequence(scores * (weights / 0.1)[:, None], change_cost)
 
-    changes = np.r_[0, np.flatnonzero(sequence[1:] != sequence[:-1]) + 1, len(sequence)]
-    segments = []
-    for first, last in zip(changes[:-1], changes[1:]):
-        state = sequence[first]
-        section = slice(first, last)
-        local_weights = weights[section]
-        alternatives = []
-        if state == NO_CHORD:
-            symbol, status = "N.C.", "none"
-        elif state == UNCLEAR:
-            symbol, status = None, "uncertain"
-        else:
-            symbol = NAMES[state]
-            support = np.average(ranks[section], axis=0, weights=local_weights)
-            notes = np.average(tones[section], axis=0, weights=local_weights)
-            choices = [index for index in np.argsort(-support) if index != state]
-            uncertain = (support[state] - support[choices[0]] < 0.09
-                         or min(notes[list(PITCHES[state])]) < 0.06
-                         or np.average(supported[section], weights=local_weights) < 0.60)
-            status = "uncertain" if uncertain else "estimated"
-            if uncertain:
-                alternatives = [NAMES[index] for index in choices[:2]
-                                if support[index] >= max(support[choices[0]] - 0.10, support[state] - 0.19)]
-        cues = []
-        if np.any(passing[section]):
-            cues.append("贝斯短暂换音")
-        if np.average(vocal_rms[section] > 3 * np.maximum(level[section], 0.00025), weights=local_weights) >= 0.4:
-            cues.append("主唱较响")
-        segments.append({
-            "symbol": symbol, "status": status, "alternatives": alternatives,
-            "review_cues": cues,
-            "source_start_s": round(float(edges[first]), 6), "source_end_s": round(float(edges[last]), 6),
-        })
+def choose_bar(integrals: np.ndarray, times: np.ndarray, on_beat: np.ndarray, prior: np.ndarray) -> list[str]:
+    # Compare the whole measure with the two sustained spans on either side of a musical subdivision.
+    total = integrals[-1] - integrals[0]
+    left = integrals[1:-1] - integrals[0]
+    spans = np.vstack((total, left, total - left))
+    mass = spans[:, 0]
+    profiles = spans[:, 1:] / np.maximum(mass[:, None], 1e-12)
+    upper, low = profiles[:, :12], profiles[:, 12:]
+    second = np.partition(upper, -2, axis=1)[:, -2]
+    concentration = (upper @ MASKS[~IS_SEVENTH].T).max(axis=1)
+    if (mass[0] <= max(1e-8, 0.14 * (times[-1] - times[0]))
+            or second[0] < 0.085 or concentration[0] < 0.35):
+        return []
+    ranks = audio_fit(upper, low) + prior
+    single = int(ranks[0].argmax())
+    count = len(left)
+    if not count:
+        return [NAMES[single]]
+    left_ranks, right_ranks = ranks[1:1 + count], ranks[1 + count:]
+    first, last = left_ranks.argmax(axis=1), right_ranks.argmax(axis=1)
+    share = mass[1:1 + count] / mass[0]
+    # Charge for adding a chord. A passing bass tone alone cannot justify a split.
+    fixed = (share[:, None] * left_ranks + (1 - share[:, None]) * right_ranks).max(axis=1)
+    gain = share * left_ranks.max(axis=1) + (1 - share) * right_ranks.max(axis=1) - fixed
+    gain -= np.where(on_beat, 0.065, 0.095) + 0.03 * (first // len(KINDS) == last // len(KINDS))
+    durations = np.r_[times[1:-1] - times[0], times[-1] - times[1:-1]]
+    supported = (mass[1:] >= 0.25 * durations) & (second[1:] >= 0.095) & (concentration[1:] >= 0.38)
+    contrast = np.abs(upper[1:1 + count] - upper[1 + count:]).sum(axis=1)
+    valid = supported[:count] & supported[count:] & (contrast >= 0.33) & (first != last)
+    split = int(np.argmax(np.where(valid, gain, -np.inf)))
+    if valid[split] and gain[split] > 0:
+        return [NAMES[first[split]], NAMES[last[split]]]
+    return [NAMES[single]]
+
+
+def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, score: dict | None) -> dict:
+    chroma, bass, other_rms, bass_rms, interference = profiles
+    # Integrate upper-instrument pitch classes and supporting bass over actual beat durations.
+    # Quiet guitar under a loud voice still contributes; isolated bass and vocal residue contribute little.
+    weight = np.clip(other_rms / np.maximum(0.00035, 0.05 * interference), 0, 1)
+    weight *= np.clip(other_rms / np.maximum(0.0001, 0.16 * bass_rms), 0, 1)
+    weight[other_rms < 0.00012] = 0
+    persistent = ndimage.median_filter(bass, size=(7, 1), mode="nearest")
+    low = np.minimum(bass, persistent) + 0.24 * np.maximum(0, bass - persistent)
+    density = np.column_stack((weight, weight[:, None] * chroma, weight[:, None] * low))
+    cumulative = np.vstack((np.zeros(density.shape[1]), np.cumsum(density * np.diff(edges)[:, None], axis=0)))
+    # Break near ties with the backing heard across the excerpt, shared by both score views.
+    average = cumulative[-1, 1:] / max(cumulative[-1, 0], 1e-12)
+    prior = 0.045 * audio_fit(average[None, :12], average[None, 12:])[0]
+    bars = []
+    pulse = grid.pulse_ticks
+    step = max(1, pulse // 2)
+    for index, bar in enumerate(grid.measures):
+        first, last = bar["start_tick"], bar["end_tick"]
+        splits = [tick for tick in range((first // step + 1) * step, last, step)
+                  if min(tick - first, last - tick) >= 0.8 * pulse]
+        times = np.clip([grid.time_at_tick(tick) for tick in (first, *splits, last)], edges[0], edges[-1])
+        if index == 0:
+            times[0] = edges[0]
+        if index == len(grid.measures) - 1:
+            times[-1] = edges[-1]
+        # Do not split on a pickup sliver created by rounding the score grid outwards.
+        inner = (times[1:-1] - times[0] >= 0.20) & (times[-1] - times[1:-1] >= 0.20)
+        times = times[np.r_[True, inner, True]]
+        beats = np.array([tick % pulse == 0 for tick in splits], dtype=bool)[inner]
+        frames = np.clip(np.searchsorted(edges, times, side="right") - 1, 0, len(density) - 1)
+        integrals = cumulative[frames] + density[frames] * (times - edges[frames])[:, None]
+        bars.append(choose_bar(integrals, times, beats, prior))
+
+    anchors = np.flatnonzero([bool(chords) for chords in bars])
+    if not len(anchors):
+        if score is None:
+            raise ChordError("这段音频缺少可辨认的伴奏音高。")
+        return chord_chart(grid.measures, melody_chords(score), "melody")
+    for index, chords in enumerate(bars):
+        if not chords:
+            pos = int(np.searchsorted(anchors, index))
+            previous = anchors[pos - 1] if pos else None
+            following = anchors[pos] if pos < len(anchors) else None
+            if previous is not None and (following is None or index - previous <= following - index):
+                bars[index] = [bars[previous][-1]]
+            else:
+                bars[index] = [bars[following][0]]
+    return chord_chart(grid.measures, bars, "accompaniment")
+
+
+def chord_chart(measures: list[dict], chords: list[list[str]], basis: str) -> dict:
     return {
-        "method": "accompaniment", "alignment": "time",
-        "algorithm_version": CHORD_ALGORITHM_VERSION, "segments": segments,
+        "algorithm_version": CHORD_ALGORITHM_VERSION, "basis": basis,
+        "measures": [{"number": bar["number"], "chords": symbols}
+                     for bar, symbols in zip(measures, chords, strict=True)],
     }
 
 
-def score_tick(score: dict, source_s: float) -> float:
-    grid = score["grid"]
-    time_s = source_s - score["segment"]["start_s"]
-    times = grid.get("beat_times_s", ())
-    if time_s <= 0.000001:
-        return grid["start_tick"]
-    if len(times) >= 2:
-        tick = anchored_tick(time_s, times, grid["first_beat_tick"], grid["pulse_ticks"])
-    else:
-        tick = (time_s - score["meter"]["downbeat_origin_s"]) / grid["seconds_per_tick"]
-    return round(min(grid["end_tick"] - 0.0001, max(grid["start_tick"], tick)), 4)
-
-
-def chords_on_score(timeline: dict, score: dict) -> dict:
-    grid = score["grid"]
-    segments = []
-    for index, item in enumerate(timeline["segments"]):
-        tick = score_tick(score, item["source_start_s"])
-        cues = list(item.get("review_cues", ()))
-        previous = timeline["segments"][index - 1] if index else None
-        if (previous and len(grid.get("beat_times_s", ())) >= 2 and not score["tempo"]["uncertain"]
-                and item["symbol"] in NAMES and previous["symbol"] in NAMES and item["symbol"] != previous["symbol"]):
-            beat = (tick - grid["first_beat_tick"]) / grid["pulse_ticks"]
-            if abs(beat - round(beat)) >= 0.20:
-                cues.append("拍内换点")
-        segments.append({**item, "start_tick": tick, "review_cues": cues})
-    return {**timeline, "segments": segments}
-
-
-def estimate_chord_timeline(segment: dict, original: Path | None) -> dict:
-    """Analyze the original clip retained with a saved practice."""
+def score_harmony(score: dict, original: Path | None, analyze: Callable[[dict], dict] | None = None) -> dict:
     from .analysis import SongAnalysis
 
-    start = segment["start_s"]
     try:
-        frames, last = saved_excerpt_bounds(original, start, segment["end_s"])
-    except TranscriptionError as error:
-        raise ChordError(str(error)) from error
-    return SongAnalysis(original, frames).chords(0, last, source_offset_s=start)
+        if analyze is not None:
+            return analyze(score)
+        if original is not None:
+            segment = score["segment"]
+            frames, last = saved_excerpt_bounds(original, segment["start_s"], segment["end_s"])
+            return SongAnalysis(original, frames).chords(0, last, score=score)
+    except (TranscriptionError, ChordError):
+        LOGGER.warning("伴奏音频不可用，按谱面配和弦。", exc_info=True)
+    return chord_chart(score["measures"], melody_chords(score), "melody")
 
 
-def estimate_chords(score: dict, original: Path | None) -> dict:
-    return chords_on_score(estimate_chord_timeline(score["segment"], original), score)
+def with_harmony(score: dict, chart: dict) -> dict:
+    measures = [{**bar, "chords": entry["chords"]}
+                for bar, entry in zip(score["measures"], chart["measures"], strict=True)]
+    return {**score, "measures": measures, "chord_algorithm_version": chart["algorithm_version"],
+            "chord_basis": chart["basis"]}

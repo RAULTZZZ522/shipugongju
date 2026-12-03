@@ -52,7 +52,6 @@ class SavedPractice:
     version: int
     undo_stack: list[tuple[str, int] | dict]
     lyrics: dict | None = None
-    chords: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -123,13 +122,13 @@ class PracticeHistory:
                 undo = [entry if isinstance(entry, dict) else (str(entry[0]), int(entry[1]))
                         for entry in json.loads(row["undo_json"])]
                 lyrics = json.loads(row["lyrics_json"]) if row["lyrics_json"] else None
-                chords = json.loads(row["chords_json"]) if row["chords_json"] else None
                 if score is None:
+                    chords = json.loads(row["chords_json"]) if row["chords_json"] else None
                     if not isinstance(chords, dict):
-                        raise ValueError("Chord practice is missing its timeline")
+                        raise ValueError("Chord practice is missing its chords")
                     saved = SavedChordPractice(row["song_name"], row["start_s"], row["end_s"], chords)
                 else:
-                    saved = SavedPractice(score, row["version"], undo, lyrics, chords)
+                    saved = SavedPractice(score, row["version"], undo, lyrics)
             except (TypeError, ValueError, IndexError, KeyError) as error:
                 raise HistoryError("这一条练习记录无法读取。") from error
             with db.blobopen("practices", "original_wav", row["rowid"], readonly=True) as blob:
@@ -162,8 +161,6 @@ class PracticeHistory:
                     INSERT INTO practice_lyrics (practice_id, lyrics_json) VALUES (?, ?)
                     ON CONFLICT(practice_id) DO UPDATE SET lyrics_json = excluded.lyrics_json
                 """, (practice_id, json.dumps(practice.lyrics, ensure_ascii=False)))
-            if practice.chords is not None:
-                self._write_chords(db, practice_id, practice.chords)
 
     def save_chord_practice(self, practice_id: str, practice: SavedChordPractice, original: Path) -> None:
         # JSON null represents a practice without a score in the existing NOT NULL column.
@@ -178,6 +175,15 @@ class PracticeHistory:
                 if not cursor.rowcount:
                     raise HistoryConflict("这段伴奏和弦无法保存，请重新选择片段。")
             self._write_chords(db, practice_id, practice.chords)
+
+    def update_chord_chart(self, practice_id: str, chart: dict) -> bool:
+        """Upgrade only the derived harmony. A concurrent deletion must win."""
+        with self.connection() as db:
+            updated = db.execute("""
+                UPDATE practice_chords SET chords_json = ? WHERE practice_id = ?
+                AND EXISTS (SELECT 1 FROM practices WHERE id = ? AND score_json = 'null')
+            """, (json.dumps(chart, ensure_ascii=False), practice_id, practice_id))
+            return bool(updated.rowcount)
 
     @staticmethod
     def _insert(
