@@ -27,7 +27,6 @@ export class ScorePractice {
     this.panel = byId("score-panel");
     this.measures = byId("measures");
     this.playback = new ScorePlayback(this.measures);
-    this.phrases = byId("phrases");
     this.phraseSelect = byId("practice-phrase");
     this.original = byId("result-original");
     this.audition = byId("result-score");
@@ -122,22 +121,8 @@ export class ScorePractice {
     this.metric("score-tempo", Math.round(tempo.bpm) + " 拍/分钟", tempo.uncertain);
     byId("score-info").open = false;
     byId("score-warnings").hidden = !score.review.length;
-    const reviewCounts = byId("melody-review-counts");
-    const reasons = score.phrases.flatMap((phrase) => phrase.review.map((item) => item.code));
-    const counts = [
-      ["疑似多音", reasons.filter((code) => code === "possible_extra").length],
-      ["疑似错音", reasons.filter((code) => code === "possible_wrong_pitch").length],
-      ["疑似漏音", reasons.filter((code) => code === "possible_voice" || code === "too_short_for_grid").length],
-    ];
-    reviewCounts.hidden = score.algorithm_version !== "accuracy-v3" || counts.every(([, count]) => count === 0);
-    reviewCounts.textContent = counts.map(([label, count]) => label + " " + count + " 处").join(" · ");
-    this.phrases.innerHTML = result.phrases_html;
-    this.phraseSelect.replaceChildren(...score.phrases.map((phrase, index) => {
-      const name = "第 " + (index + 1) + " 句";
-      const option = new Option(name + (phrase.review.length ? " · 建议听原唱" : ""), phrase.id);
-      option.dataset.label = name;
-      return option;
-    }));
+    this.phraseSelect.replaceChildren(...score.phrases.map((phrase, index) =>
+      new Option("第 " + (index + 1) + " 句", phrase.id)));
     this.original.src = result.original_url;
     this.mode.hidden = !result.audition_modes?.timing;
     this.mode.value = score.default_audition || "score";
@@ -338,10 +323,7 @@ export class ScorePractice {
     if (note) {
       const phrase = this.session.score.phrases.find((item) => item.note_ids.includes(note));
       this.select(phrase?.id, note);
-      return;
     }
-    const phrase = event.target.closest("[data-phrase-id], [data-review-phrase-id]");
-    if (phrase) this.select(phrase.dataset.phraseId || phrase.dataset.reviewPhraseId, null);
   }
 
   select(phraseId, noteId, lyricId = null) {
@@ -368,7 +350,7 @@ export class ScorePractice {
       this.session.noteId = selected.dataset.lyricNote;
       this.session.phraseId = this.session.score.phrases.find((item) => item.note_ids.includes(this.session.noteId))?.id;
     }
-    const { phraseId, noteId } = this.session;
+    const { noteId } = this.session;
     const phrase = this.phrase;
     const note = this.note;
     this.phraseSelect.disabled = !phrase;
@@ -377,9 +359,6 @@ export class ScorePractice {
     for (const button of this.measures.querySelectorAll("button[data-note-id]")) {
       button.toggleAttribute("data-in-phrase", notes.has(button.dataset.noteId));
       button.setAttribute("aria-pressed", String(button.dataset.noteId === noteId));
-    }
-    for (const button of this.phrases.querySelectorAll("button[data-phrase-id]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.phraseId === phraseId));
     }
     byId("practice-range").textContent = phrase ? this.sourceTime(phrase) : "";
     const detail = byId("score-selection");
@@ -437,7 +416,7 @@ export class ScorePractice {
     const audition = this.mode.value;
     const track = mode === "score" ? audition : mode;
     const path = mode === "note" ? "/notes/" + item.id + ".wav" : "/phrases/" + item.id + "/" + track + ".wav";
-    const phraseName = this.phraseSelect.selectedOptions[0]?.dataset.label;
+    const phraseName = this.phraseSelect.selectedOptions[0]?.text;
     const label = mode === "note" ? "音符 " + item.accidental + item.degree :
       phraseName + (mode === "original" ? "原唱" : "简谱");
     this.stopClip(true);

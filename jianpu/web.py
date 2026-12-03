@@ -24,7 +24,7 @@ from .lyrics import display_lyrics, lyrics_need_update
 from .pipeline import SAMPLE_RATE
 from .practice import EditConflict, PracticeDeleted, PracticeError, PracticeSnapshot, ScorePractice, wav_stream
 from .score import score_frame
-from .score_preview import measure_heading, render_measure, render_phrase
+from .score_preview import measure_heading, render_measure
 from .workbench import InputError, Workbench
 
 
@@ -319,10 +319,6 @@ class Handler(BaseHTTPRequestHandler):
                 render_measure(measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],
                                time_at_tick=time_at_tick)
                 for measure in score["measures"]
-            ),
-            "phrases_html": "".join(
-                render_phrase(phrase, index, interactive=True)
-                for index, phrase in enumerate(score["phrases"], start=1)
             ),
             "original_url": f"/media/jobs/{job_id}/original.wav",
             "accompaniment_url": f"/media/jobs/{job_id}/accompaniment.wav",

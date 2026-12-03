@@ -15,14 +15,6 @@
 .octave i { width: 3px; height: 3px; border-radius: 50%; background: currentColor; }
 .underlines { display: flex; flex-direction: column; width: 12px; min-height: 4px; gap: 2px; }
 .underlines i { border-top: 1px solid currentColor; }
-.phrases { list-style: none; padding: 0; margin: 12px 0 0; }
-.phrase { border-top: 1px solid var(--edge); padding: 9px 0; font-size: 14px; }
-.phrase-line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 summary { cursor: pointer; }
 summary::marker { color: var(--teal); }
-summary.phrase-line::before { content: "▸"; color: var(--teal); }
-details[open] > summary.phrase-line::before { content: "▾"; }
 a { color: var(--teal); text-underline-offset: 3px; }
-.time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.reasons { list-style: none; padding: 5px 0 0 16px; margin: 0; line-height: 1.7; font-size: 13px; }
-.reasons li { display: flex; flex-wrap: wrap; column-gap: 10px; padding: 3px 0; }

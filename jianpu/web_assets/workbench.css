@@ -200,12 +200,6 @@ button.token:hover, button.token[data-in-phrase] { background: #edf3ea; }
 button.token[aria-pressed="true"] { background: #d7e9dd; box-shadow: inset 0 0 0 1px #719e84; }
 #measures .token[data-playback-position] { background: #f9e9ca; color: #704815; border-radius: 4px; }
 .token[data-playback-position]::before { content: ""; position: absolute; top: 3px; left: 32%; right: 32%; height: 3px; border-radius: 2px; background: #af6d24; }
-.review-section { margin-top: 21px; }
-.review-section h3 { font-size: 15px; }
-.phrase details { margin-top: 4px; }
-.phrase summary.review { width: max-content; margin-left: 0; }
-.phrase-select { color: var(--teal); border: 1px solid #cadbd0; background: #f5f8ef; padding: 4px 8px; border-radius: 5px; }
-.phrase-select[aria-pressed="true"] { background: #dfede2; border-color: #4c8571; }
 
 @media (max-width: 820px) {
   .workbench { grid-template-columns: minmax(0, 1fr); }

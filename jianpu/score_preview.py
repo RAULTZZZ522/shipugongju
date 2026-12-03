@@ -10,16 +10,6 @@ from typing import Callable
 from imageio_ffmpeg import get_ffmpeg_exe
 
 
-REVIEW_GUIDANCE = {
-    "possible_voice": "这里可能漏了一个音，谱上暂时写成 0。",
-    "possible_extra": "可能多音。听听这处短音是否单独唱了出来。",
-    "possible_wrong_pitch": "可能错音。两种识别对音高有分歧，可对照原唱。",
-    "too_short_for_grid": "这里可能漏了一个很短的音。",
-    "low_strength": "这个音的高低或长短可能不准。",
-    "merged_neighbor_pitch": "这几个音可能是同一个长音，谱上合在了一起。",
-}
-
-
 def clock(seconds: float) -> str:
     minutes, centiseconds = divmod(round(seconds * 100), 6000)
     return f"{minutes:02d}:{centiseconds / 100:05.2f}"
@@ -134,39 +124,6 @@ def render_measure(
     return f'<div class="measure">{measure_heading(measure)}<div class="symbols">{"".join(tokens)}</div></div>'
 
 
-def render_phrase(phrase: dict, number: int, *, interactive: bool = False) -> str:
-    start, end = (clock(phrase[f"source_{side}_s"]) for side in ("start", "end"))
-    target = phrase["note_ids"][0]
-    if interactive:
-        control = (
-            f'<button class="phrase-select" type="button" data-phrase-id="{phrase["id"]}" '
-            f'aria-pressed="false">第 {number} 句</button>'
-        )
-    else:
-        control = f'<a href="#{target}">第 {number} 句</a>'
-    heading = f'{control}<span class="time">{start}–{end}</span>'
-    if not phrase["review"]:
-        return f'<li class="phrase"><div class="phrase-line">{heading}</div></li>'
-    reasons = "".join(
-        f'<li><span class="time">原唱 {clock(item["source_start_s"])}–{clock(item["source_end_s"])}</span>'
-        f'<span>{REVIEW_GUIDANCE.get(item.get("code"), "这一小段可能识别得不准。")}</span></li>'
-        for item in phrase["review"]
-    )
-    review_label = f'建议听原唱（{len(phrase["review"])} 处）'
-    if interactive:
-        return (
-            f'<li class="phrase needs-review"><div class="phrase-line">{heading}</div>'
-            f'<details><summary class="review" data-review-phrase-id="{phrase["id"]}">'
-            f'{review_label}</summary>'
-            f'<ul class="reasons">{reasons}</ul></details></li>'
-        )
-    return (
-        f'<li class="phrase needs-review"><details><summary class="phrase-line">{heading}'
-        f'<span class="review">{review_label}</span></summary>'
-        f'<ul class="reasons">{reasons}</ul></details></li>'
-    )
-
-
 def render_preview(score: dict, melody, melody_rate: int, original=None, original_rate: int | None = None, *,
                    timing=None) -> str:
     key, tempo, meter, segment = (score[field] for field in ("key", "tempo", "meter", "segment"))
@@ -194,5 +151,4 @@ def render_preview(score: dict, melody, melody_rate: int, original=None, origina
         notices=notices,
         measures="".join(render_measure(measure, score["events"], quarter=score["grid"]["ticks_per_quarter"])
                          for measure in score["measures"]),
-        phrases="".join(render_phrase(phrase, number) for number, phrase in enumerate(score["phrases"], start=1)),
     )
