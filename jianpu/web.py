@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from .chords import ChordError
+from .guitar import guitar_strum
 from .history import HistoryConflict, HistoryError
 from .lyrics import display_lyrics, lyrics_need_update
 from .pipeline import SAMPLE_RATE
@@ -36,6 +37,7 @@ STATIC = {
     "/workbench.js": (ASSETS / "workbench.js", "text/javascript; charset=utf-8"),
     "/practice.js": (ASSETS / "practice.js", "text/javascript; charset=utf-8"),
     "/playback.js": (ASSETS / "playback.js", "text/javascript; charset=utf-8"),
+    "/chord-preview.js": (ASSETS / "chord-preview.js", "text/javascript; charset=utf-8"),
     "/score_notation.css": (HERE / "score_notation.css", "text/css; charset=utf-8"),
 }
 ID = r"([0-9a-f]{64})"
@@ -49,6 +51,7 @@ JOB_ACTION = re.compile(rf"/api/jobs/{ID}/(edit|save|lyrics)")
 JOB_MEDIA = re.compile(rf"/media/jobs/{ID}/(original|score|timing|accompaniment)\.wav")
 PHRASE_MEDIA = re.compile(rf"/media/jobs/{ID}/phrases/(p[0-9]+)/(original|score|timing)\.wav")
 NOTE_MEDIA = re.compile(rf"/media/jobs/{ID}/notes/(n[0-9]+)\.wav")
+MEASURE_MEDIA = re.compile(rf"/media/jobs/{ID}/measures/([1-9][0-9]{{0,7}})/accompanied\.wav")
 MEDIA_RANGE = re.compile(r"bytes=([0-9]*)-([0-9]*)")
 LOGGER = logging.getLogger(__name__)
 
@@ -241,6 +244,16 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     self.send_file(media, "audio/wav", audio=True)
                 return
+        if path == "/media/chord.wav":
+            symbol = parse_qs(query).get("symbol", [""])[0]
+            self.send_wav(wav_stream(guitar_strum(symbol, round(1.6 * SAMPLE_RATE))))
+            return
+        match = MEASURE_MEDIA.fullmatch(path)
+        if match:
+            practice = workbench.get_practice(match[1])
+            if practice is not None:
+                self.send_wav(practice.measure_audio(int(match[2]), self.media_version(practice, query)))
+                return
         phrase_match = PHRASE_MEDIA.fullmatch(path)
         note_match = NOTE_MEDIA.fullmatch(path)
         match = phrase_match or note_match
@@ -286,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
     def show_chord_chart(self, result: dict, chart: dict | None) -> None:
         measures = chart["measures"] if chart else ()
         self.send_json({
-            **result, "measures_html": "".join(f"<li>{measure_heading(measure)}</li>" for measure in measures)
+            **result, "measures_html": "".join(f"<li>{measure_heading(measure, audition=True)}</li>" for measure in measures)
         })
 
     def media_version(self, practice: ScorePractice, query: str) -> int:
@@ -316,8 +329,11 @@ class Handler(BaseHTTPRequestHandler):
             "lyrics_can_update": lyrics_need_update(snapshot.lyrics),
             "save": snapshot.save_status,
             "measures_html": "".join(
-                render_measure(measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],
-                               time_at_tick=time_at_tick)
+                render_measure(
+                    measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],
+                    time_at_tick=time_at_tick,
+                    mix_url=f'/media/jobs/{job_id}/measures/{measure["number"]}/accompanied.wav?v={snapshot.audio_version}',
+                )
                 for measure in score["measures"]
             ),
             "original_url": f"/media/jobs/{job_id}/original.wav",

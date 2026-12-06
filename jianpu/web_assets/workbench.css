@@ -94,8 +94,8 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .selection-chords h2 { font-size: 16px; margin-bottom: 7px; }
 .selection-chords audio { display: block; width: min(100%, 420px); height: 34px; margin: 8px 0; }
 #save-selection-chords { margin-top: 10px; }
-.chord-chart { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px 0; list-style: none; padding: 0; margin: 8px 0 0; }
-.chord-chart:empty { display: none; }
+.chord-chart { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px 0; list-style: none; padding: 0; margin: 8px 0 0; }
+.chord-chart:empty, .selection-chords:has(.chord-chart:empty) .legend { display: none; }
 .chord-chart li { padding: 3px 12px; border-left: 1px solid var(--edge); }
 .history-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .history-heading h2 { font-size: 16px; }
@@ -153,6 +153,15 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .score-tool-status { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .score-tool-status:not(:empty) { margin-bottom: 8px; }
 .score-tool-status[data-state="failed"] { color: #9c391e; }
+.chord-preview {
+  display: inline-block; padding: 1px 6px; border: 1px solid #cadacf; border-radius: 5px;
+  background: #f3f7ef; color: inherit; line-height: 1.5;
+}
+.chord-mix { margin-left: 8px; font: 600 12px/2 "Microsoft YaHei", system-ui, sans-serif; }
+.chord-preview:hover { background: #e5efe6; }
+.chord-preview[aria-pressed="true"] { background: var(--teal); border-color: var(--teal); color: white; }
+.chord-preview-status { margin-top: 6px; font-size: 12px; color: var(--muted); }
+.chord-preview-status:empty { margin-top: 0; }
 .symbols:has(.score-slot) { align-items: flex-end; }
 .score-slot { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
 .score-slot .token { flex: none; }

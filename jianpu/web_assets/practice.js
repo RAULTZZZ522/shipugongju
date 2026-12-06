@@ -20,10 +20,11 @@ function scoreSlot(token) {
 }
 
 export class ScorePractice {
-  constructor({ request, clock, onPlay, onSaved }) {
+  constructor({ request, clock, onPlay, onSaved, stopChordPreview }) {
     this.request = request;
     this.clock = clock;
     this.onSaved = onSaved;
+    this.stopChordPreview = stopChordPreview;
     this.panel = byId("score-panel");
     this.measures = byId("measures");
     this.playback = new ScorePlayback(this.measures);
@@ -95,6 +96,7 @@ export class ScorePractice {
 
   clear() {
     if (!this.session) return;
+    this.stopChordPreview();
     this.session.lyricsRequest?.abort();
     this.session = null;
     this.playback.clear();
@@ -154,6 +156,7 @@ export class ScorePractice {
       lyrics: result.lyrics, lyricsCanUpdate: result.lyrics_can_update,
       auditionModes: result.audition_modes || { score: result.audition_url },
     });
+    this.stopChordPreview();
     this.measures.innerHTML = result.measures_html;
     this.playback.setScore(result.score);
     this.renderLyrics();
@@ -481,6 +484,7 @@ export class ScorePractice {
     const retrying = action === "save";
     session.editing = true;
     if (!retrying) {
+      this.stopChordPreview();
       this.stopClip(true);
       this.audition.pause();
       this.editMessage("正在更新简谱。");

@@ -81,12 +81,14 @@
         </form>
       </section>
     </div>
-    <section class="selection-chords" id="selection-chords" aria-labelledby="selection-chords-title" hidden>
+    <section class="selection-chords" id="selection-chords" aria-labelledby="selection-chords-title" data-chord-preview-panel hidden>
       <h2 id="selection-chords-title">吉他伴奏和弦</h2>
       <p class="practice-time" id="selection-chord-source" hidden></p>
       <audio id="selection-chord-audio" controls preload="metadata" aria-label="保存的原音选段" hidden></audio>
       <p class="score-tool-status" id="selection-chord-status" role="status"></p>
+      <p class="legend">点和弦名试听吉他。</p>
       <ol class="chord-chart" id="selection-chord-list" aria-label="各小节的吉他和弦"></ol>
+      <p class="chord-preview-status" data-chord-preview-status role="status"></p>
       <button class="button secondary" id="save-selection-chords" type="button" hidden>保存这段</button>
     </section>
     <section class="history-panel" id="history-panel" aria-labelledby="history-title">
@@ -177,15 +179,17 @@
           <button class="button secondary edit-undo" id="note-undo" type="button" disabled>撤回</button>
           <p class="practice-status" id="edit-status" role="status"></p>
         </aside>
-        <div class="notation-panel">
+        <div class="notation-panel" data-chord-preview-panel>
           <div class="score-tools">
             <button class="button secondary" id="identify-lyrics" type="button" aria-controls="measures">识别歌词</button>
             <button class="button secondary" id="refresh-lyrics" type="button" aria-controls="measures" hidden>重新识别歌词</button>
           </div>
           <p id="lyric-status" class="score-tool-status" role="status"></p>
+          <p class="legend">点和弦名试听吉他，点「合听」试听和弦配旋律。</p>
           <p class="legend" id="score-legend">拖动简谱可跳到想听的位置。0 表示停一下，数字上方的点表示唱高些，下方的点表示唱低些。</p>
           <div class="measures" id="measures" tabindex="0" role="group" aria-label="简谱" aria-describedby="score-legend"
                aria-keyshortcuts="ArrowLeft ArrowRight Home End"></div>
+          <p class="chord-preview-status" data-chord-preview-status role="status"></p>
         </div>
       </div>
     </section>

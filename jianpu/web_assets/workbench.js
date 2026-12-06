@@ -1,3 +1,4 @@
+import { ChordPreview } from "./chord-preview.js";
 import { algorithmLabel, ScorePractice } from "./practice.js";
 
 const byId = (id) => document.getElementById(id);
@@ -30,11 +31,19 @@ let historyRevision = 0;
 let openingHistoryId = null;
 let deletingHistoryId = null;
 
+const chordPreview = new ChordPreview(document.querySelector("main"), () => {
+  track.pause();
+  selectionChordAudio.pause();
+  practice.pauseAll();
+});
+
 const practice = new ScorePractice({
   request,
   clock,
   onSaved: refreshHistory,
+  stopChordPreview: () => chordPreview.stop(),
   onPlay: () => {
+    chordPreview.stop();
     track.pause();
     selectionChordAudio.pause();
   },
@@ -88,6 +97,7 @@ function selectionChordStatus(message, state = "") {
 }
 
 function clearSelectionChords() {
+  chordPreview.stop();
   selectionChordRequest?.abort();
   selectionChordRequest = null;
   selectionChordResult = null;
@@ -629,6 +639,7 @@ byId("preview-selection").addEventListener("click", () => {
 });
 track.addEventListener("play", () => {
   if (track.paused) return;
+  chordPreview.stop();
   selectionChordAudio.pause();
   practice.pauseAll();
   setPlaying(true);
@@ -651,6 +662,7 @@ track.addEventListener("error", () => {
 });
 selectionChordAudio.addEventListener("play", () => {
   if (selectionChordAudio.paused) return;
+  chordPreview.stop();
   track.pause();
   practice.pauseAll();
 });

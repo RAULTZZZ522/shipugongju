@@ -6,6 +6,7 @@ from html import escape
 from pathlib import Path
 from string import Template
 from typing import Callable
+from urllib.parse import quote
 
 from imageio_ffmpeg import get_ffmpeg_exe
 
@@ -100,17 +101,33 @@ def number_token(
     )
 
 
-def measure_heading(measure: dict) -> str:
+def measure_heading(measure: dict, *, audition: bool = False, mix_url: str | None = None) -> str:
     label = f'第 {measure["number"]} 小节'
     if measure.get("partial_start") or measure.get("partial_end"):
         label += " · 片段小节"
-    symbols = '<span class="chord-change"> → </span>'.join(escape(symbol) for symbol in measure["chords"])
+    names = []
+    for symbol in measure["chords"]:
+        name = escape(symbol)
+        if audition:
+            title = f'试听第 {measure["number"]} 小节的 {name} 和弦'
+            name = (
+                f'<button class="chord-preview" type="button" aria-pressed="false" aria-label="{title}" '
+                f'data-chord-audio="/media/chord.wav?symbol={quote(symbol)}">{name}</button>'
+            )
+        names.append(name)
+    symbols = '<span class="chord-change"> → </span>'.join(names)
+    if mix_url:
+        title = f'合听第 {measure["number"]} 小节的旋律和和弦'
+        symbols += (
+            f'<button class="chord-preview chord-mix" type="button" aria-pressed="false" aria-label="{title}" '
+            f'data-chord-audio="{escape(mix_url)}">合听</button>'
+        )
     return f'<div class="bar-label">{label}</div><div class="bar-chords">{symbols}</div>'
 
 
 def render_measure(
     measure: dict, events: list[dict], *, interactive: bool = False, quarter: int = 4,
-    time_at_tick: Callable[[int], float] | None = None,
+    time_at_tick: Callable[[int], float] | None = None, mix_url: str | None = None,
 ) -> str:
     tokens = []
     for event in events:
@@ -121,7 +138,8 @@ def render_measure(
                                        time_at_tick=time_at_tick))
             start += ticks
 
-    return f'<div class="measure">{measure_heading(measure)}<div class="symbols">{"".join(tokens)}</div></div>'
+    heading = measure_heading(measure, audition=interactive, mix_url=mix_url)
+    return f'<div class="measure">{heading}<div class="symbols">{"".join(tokens)}</div></div>'
 
 
 def render_preview(score: dict, melody, melody_rate: int, original=None, original_rate: int | None = None, *,

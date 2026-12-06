@@ -16,6 +16,7 @@ import numpy as np
 import soundfile as sf
 
 from .chords import CHORD_ALGORITHM_VERSION, score_harmony, with_harmony
+from .guitar import guitar_strum
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
 from .pipeline import SAMPLE_RATE
@@ -296,6 +297,27 @@ class ScorePractice:
         else:
             first, last = (score_frame(score, phrase[f"{side}_tick"]) for side in ("start", "end"))
         return read_audio_slice(self.score_audio(version, mode), first, last)
+
+    def measure_audio(self, number: int, version: int) -> BytesIO:
+        score = self.view().score
+        measure = next((bar for bar in score["measures"] if bar["number"] == number), None)
+        if not measure or not measure.get("chords"):
+            raise PracticeError("找不到这个小节的伴奏，请重新打开谱面。")
+        start, end = measure["start_tick"], measure["end_tick"]
+        first, last = score_frame(score, start), score_frame(score, end)
+        if last <= first:
+            raise PracticeError("这一小节太短，可以点和弦名试听。")
+        melody, _ = sf.read(self.score_audio(version), start=first, stop=last, dtype="float32")
+        mix = 0.70 * melody
+        chords = measure["chords"]
+        boundaries = [0, len(mix)]
+        if len(chords) == 2:
+            tick = measure.get("chord_change_tick", (start + end) // 2)
+            split = score_frame(score, tick) - first
+            boundaries.insert(1, split if 0 < split < len(mix) else len(mix) // 2)
+        for symbol, left, right in zip(chords, boundaries[:-1], boundaries[1:], strict=True):
+            mix[left:right] += 0.64 * guitar_strum(symbol, right - left)
+        return wav_stream(mix)
 
     def note_audio(self, note_id: str, version: int, mode: str = "score") -> BytesIO:
         score = self.view().score

@@ -208,7 +208,9 @@ def melody_chords(score: dict) -> list[list[str]]:
     return result
 
 
-def choose_bar(integrals: np.ndarray, times: np.ndarray, on_beat: np.ndarray, prior: np.ndarray) -> list[str]:
+def choose_bar(
+    integrals: np.ndarray, times: np.ndarray, on_beat: np.ndarray, prior: np.ndarray,
+) -> tuple[list[str], int | None]:
     # Compare the whole measure with the two sustained spans on either side of a musical subdivision.
     total = integrals[-1] - integrals[0]
     left = integrals[1:-1] - integrals[0]
@@ -220,12 +222,12 @@ def choose_bar(integrals: np.ndarray, times: np.ndarray, on_beat: np.ndarray, pr
     concentration = (upper @ MASKS[~IS_SEVENTH].T).max(axis=1)
     if (mass[0] <= max(1e-8, 0.14 * (times[-1] - times[0]))
             or second[0] < 0.085 or concentration[0] < 0.35):
-        return []
+        return [], None
     ranks = audio_fit(upper, low) + prior
     single = int(ranks[0].argmax())
     count = len(left)
     if not count:
-        return [NAMES[single]]
+        return [NAMES[single]], None
     left_ranks, right_ranks = ranks[1:1 + count], ranks[1 + count:]
     first, last = left_ranks.argmax(axis=1), right_ranks.argmax(axis=1)
     share = mass[1:1 + count] / mass[0]
@@ -239,8 +241,8 @@ def choose_bar(integrals: np.ndarray, times: np.ndarray, on_beat: np.ndarray, pr
     valid = supported[:count] & supported[count:] & (contrast >= 0.33) & (first != last)
     split = int(np.argmax(np.where(valid, gain, -np.inf)))
     if valid[split] and gain[split] > 0:
-        return [NAMES[first[split]], NAMES[last[split]]]
-    return [NAMES[single]]
+        return [NAMES[first[split]], NAMES[last[split]]], split
+    return [NAMES[single]], None
 
 
 def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, score: dict | None) -> dict:
@@ -258,6 +260,7 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
     average = cumulative[-1, 1:] / max(cumulative[-1, 0], 1e-12)
     prior = 0.045 * audio_fit(average[None, :12], average[None, 12:])[0]
     bars = []
+    change_ticks = {}
     pulse = grid.pulse_ticks
     step = max(1, pulse // 2)
     for index, bar in enumerate(grid.measures):
@@ -272,10 +275,14 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
         # Do not split on a pickup sliver created by rounding the score grid outwards.
         inner = (times[1:-1] - times[0] >= 0.20) & (times[-1] - times[1:-1] >= 0.20)
         times = times[np.r_[True, inner, True]]
-        beats = np.array([tick % pulse == 0 for tick in splits], dtype=bool)[inner]
+        split_ticks = np.array(splits, dtype=int)[inner]
+        beats = split_ticks % pulse == 0
         frames = np.clip(np.searchsorted(edges, times, side="right") - 1, 0, len(density) - 1)
         integrals = cumulative[frames] + density[frames] * (times - edges[frames])[:, None]
-        bars.append(choose_bar(integrals, times, beats, prior))
+        symbols, split = choose_bar(integrals, times, beats, prior)
+        bars.append(symbols)
+        if split is not None:
+            change_ticks[bar["number"]] = int(split_ticks[split])
 
     anchors = np.flatnonzero([bool(chords) for chords in bars])
     if not len(anchors):
@@ -291,15 +298,20 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
                 bars[index] = [bars[previous][-1]]
             else:
                 bars[index] = [bars[following][0]]
-    return chord_chart(grid.measures, bars, "accompaniment")
+    return chord_chart(grid.measures, bars, "accompaniment", change_ticks)
 
 
-def chord_chart(measures: list[dict], chords: list[list[str]], basis: str) -> dict:
-    return {
-        "algorithm_version": CHORD_ALGORITHM_VERSION, "basis": basis,
-        "measures": [{"number": bar["number"], "chords": symbols}
-                     for bar, symbols in zip(measures, chords, strict=True)],
-    }
+def chord_chart(
+    measures: list[dict], chords: list[list[str]], basis: str, change_ticks: dict[int, int] | None = None,
+) -> dict:
+    entries = []
+    for bar, symbols in zip(measures, chords, strict=True):
+        number = bar["number"]
+        entry = {"number": number, "chords": symbols}
+        if change_ticks and number in change_ticks:
+            entry["chord_change_tick"] = change_ticks[number]
+        entries.append(entry)
+    return {"algorithm_version": CHORD_ALGORITHM_VERSION, "basis": basis, "measures": entries}
 
 
 def score_harmony(score: dict, original: Path | None, analyze: Callable[[dict], dict] | None = None) -> dict:
@@ -318,7 +330,7 @@ def score_harmony(score: dict, original: Path | None, analyze: Callable[[dict], 
 
 
 def with_harmony(score: dict, chart: dict) -> dict:
-    measures = [{**bar, "chords": entry["chords"]}
+    measures = [{**bar, **entry}
                 for bar, entry in zip(score["measures"], chart["measures"], strict=True)]
     return {**score, "measures": measures, "chord_algorithm_version": chart["algorithm_version"],
             "chord_basis": chart["basis"]}
