@@ -20,7 +20,7 @@ from .guitar import CHORD_TAIL_SECONDS, guitar_strum
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
 from .pipeline import SAMPLE_RATE
-from .score import score_frame, synthesize_score
+from .score import note_frames, score_frame, source_frames, synthesize_score
 
 
 LOGGER = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ class ScorePractice:
         self.id = practice_id
         self.score = saved.score if saved else json.loads((self.score_dir / "score.json").read_text(encoding="utf-8"))
         self.version = saved.version if saved else 0
-        self.audio_versions = [self.version]
+        self.audio_versions = [(self.version, self.score["events"])]
         self.undo_stack = saved.undo_stack if saved else []
         self.lyrics = saved.lyrics if saved else None
         self.lyrics_dirty = False
@@ -94,7 +94,7 @@ class ScorePractice:
                           "撤回歌词识别" if isinstance(last, dict) else "撤回改音")
         return PracticeSnapshot(
             self.score, self.version, bool(self.undo_stack), self.saved_version, self.save_error,
-            self.lyrics, self.save_revision, self.audio_versions[-1], undo_label,
+            self.lyrics, self.save_revision, self.audio_versions[-1][0], undo_label,
         )
 
     def view(self) -> PracticeSnapshot:
@@ -268,21 +268,34 @@ class ScorePractice:
         replacement = {**note, "midi": pitch, **numbered_pitch(pitch, self.score["key"]["do_midi"])}
         updated = {**self.score, "events": [replacement if item is note else item for item in notes]}
         self.write_audio(updated, self.version + 1)
-        self.audio_versions.append(self.version + 1)
+        self.audio_versions.append((self.version + 1, updated["events"]))
         if restore_to is None:
             self.undo_stack.append((note_id, note["midi"]))
         self.score = updated
 
+    def _audio_revision(self, version: int, mode: str) -> tuple[Path, list[dict]]:
+        self._check_available()
+        index = bisect_right(self.audio_versions, version, key=lambda entry: entry[0]) - 1
+        if index < 0 or version > self.version:
+            raise PracticeError("这个试听版本已失效。请重新打开谱面。")
+        audio_version, events = self.audio_versions[index]
+        path = self.audio_path(audio_version, mode)
+        if not path.is_file():
+            raise PracticeError("这个试听版本已失效。请重新打开谱面。")
+        return path, events
+
     def score_audio(self, version: int, mode: str = "score") -> Path:
         with self.lock:
-            self._check_available()
-            index = bisect_right(self.audio_versions, version) - 1
-            if index < 0 or version > self.version:
-                raise PracticeError("这个试听版本已失效。请重新打开谱面。")
-            path = self.audio_path(self.audio_versions[index], mode)
-            if not path.is_file():
-                raise PracticeError("这个试听版本已失效。请重新打开谱面。")
-            return path
+            return self._audio_revision(version, mode)[0]
+
+    def piano_clip(self, version: int, mode: str, first: int, last: int) -> np.ndarray:
+        with self.lock:
+            _, events = self._audio_revision(version, mode)
+            score = {**self.score, "events": events}
+        clip = synthesize_score(score, mode, bounds=(first, last))
+        if not clip.size:
+            raise PracticeError("这一处没有可试听的声音。")
+        return clip
 
     def phrase_audio(self, phrase_id: str, mode: str, version: int) -> BytesIO:
         score = self.view().score
@@ -296,7 +309,7 @@ class ScorePractice:
             first, last = source_frames(score, phrase)
         else:
             first, last = (score_frame(score, phrase[f"{side}_tick"]) for side in ("start", "end"))
-        return read_audio_slice(self.score_audio(version, mode), first, last)
+        return wav_stream(self.piano_clip(version, mode, first, last))
 
     def measure_audio(self, number: int, version: int) -> BytesIO:
         score = self.view().score
@@ -307,15 +320,11 @@ class ScorePractice:
         first, last = score_frame(score, start), score_frame(score, end)
         if last <= first:
             raise PracticeError("这一小节太短，可以点和弦名试听。")
-        melody, _ = sf.read(self.score_audio(version), start=first, stop=last, dtype="float32")
-        melody_frames = len(melody)
-        edge_fade = min(round(0.016 * SAMPLE_RATE), melody_frames // 2)
-        if edge_fade:
-            ramp = np.linspace(0, 1, edge_fade, dtype="float32")
-            melody[:edge_fade] *= ramp
-            melody[-edge_fade:] *= ramp[::-1]
-        mix = np.zeros(melody_frames + round(CHORD_TAIL_SECONDS * SAMPLE_RATE), dtype="float32")
-        mix[:melody_frames] = 0.70 * melody
+        melody_frames = last - first
+        piano = self.piano_clip(version, "score", first, last)
+        mix_frames = max(len(piano), melody_frames + round(CHORD_TAIL_SECONDS * SAMPLE_RATE))
+        mix = np.zeros(mix_frames, dtype="float32")
+        mix[:len(piano)] = 0.70 * piano
         chords = measure["chords"]
         boundaries = [0, len(mix)]
         if len(chords) == 2:
@@ -331,19 +340,8 @@ class ScorePractice:
         note = next((item for item in score["events"] if item.get("id") == note_id), None)
         if note is None:
             raise PracticeError("找不到这个音，请重新选择。")
-        if mode == "timing":
-            first, last = source_frames(score, note)
-        else:
-            start = note["start_tick"]
-            first = score_frame(score, start)
-            last = score_frame(score, start + note["duration_ticks"])
-        return read_audio_slice(self.score_audio(version, mode), first, last)
-
-
-def source_frames(score: dict, item: dict) -> tuple[int, int]:
-    origin = score["segment"]["start_s"]
-    return (round((item["source_start_s"] - origin) * SAMPLE_RATE),
-            round((item["source_end_s"] - origin) * SAMPLE_RATE))
+        first, last = note_frames(score, note, mode)
+        return wav_stream(self.piano_clip(version, mode, first, last))
 
 
 def read_audio_slice(path: Path, first: int, last: int) -> BytesIO:

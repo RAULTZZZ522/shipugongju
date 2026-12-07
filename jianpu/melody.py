@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
 PITCH_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 MINIMUM_FRAGMENT_S = 0.09
+PIANO_RELEASE_SECONDS = 0.54
 
 
 @dataclass(frozen=True)
@@ -63,23 +64,58 @@ def pick_melody(events, duration_s: float) -> list[Note]:
     return [span for span in spans if span.end_s - span.start_s >= MINIMUM_FRAGMENT_S]
 
 
-def synthesize(notes: list[Note], frame_count: int, sample_rate: int) -> np.ndarray:
+def piano_release(note: Note, following: Note | None, end_s: float) -> float:
+    if following is None:
+        return 0.18 if end_s - note.end_s >= 0.26 else PIANO_RELEASE_SECONDS
+    gap = max(0.0, following.start_s - note.end_s)
+    if gap >= 0.26:
+        return 0.18
+    duration = note.end_s - note.start_s
+    release = min(PIANO_RELEASE_SECONDS, 0.23 + 0.85 * duration)
+    if following.midi == note.midi:
+        release = min(release, gap + 0.042)
+    return release
+
+
+def synthesize(notes: list[Note], frame_count: int, sample_rate: int, *, ring_out: bool = False) -> np.ndarray:
     import numpy as np
 
     from .piano import piano_sample
 
-    audio = np.zeros(frame_count, dtype=np.float32)
-    for note in notes:
-        start = max(0, round(note.start_s * sample_rate))
-        end = min(frame_count, round(note.end_s * sample_rate))
-        if end <= start:
+    extra = round(PIANO_RELEASE_SECONDS * sample_rate) if ring_out else 0
+    audio = np.zeros(frame_count + extra, dtype=np.float32)
+    filled_until = frame_count
+    for index, note in enumerate(notes):
+        onset = round(note.start_s * sample_rate)
+        start = max(0, onset)
+        key_end = min(frame_count, round(note.end_s * sample_rate))
+        if key_end <= start:
             continue
-        sample = piano_sample(note.midi, sample_rate)[:end - start]
-        gain = 0.75 + 0.25 * note.strength
-        rendered = audio[start:start + len(sample)]
-        rendered[:] = sample * gain
-        # Damp the struck string at the note boundary, including when the next note is very close.
-        fade = min(round(0.055 * sample_rate), len(rendered) // 3)
+        following = notes[index + 1] if index + 1 < len(notes) else None
+        resonance = piano_release(note, following, frame_count / sample_rate)
+        release_frames = round(resonance * sample_rate)
+        stop = min(len(audio), key_end + release_frames)
+        offset = start - onset
+        sample = piano_sample(note.midi, sample_rate)[offset:offset + stop - start]
+        voice = sample * (0.75 + 0.25 * note.strength)
+
+        # After lifting the key, let the recorded string keep ringing while the damper takes effect.
+        tail = voice[key_end - start:]
+        damping = min(0.18 * sample_rate, 0.40 * release_frames)
+        if len(tail):
+            tail *= np.exp(-np.arange(len(tail), dtype=np.float32) / max(damping, 1))
+        fade = min(round(0.048 * sample_rate), len(voice) // 3)
         if fade:
-            rendered[-fade:] *= np.arange(fade - 1, -1, -1) / fade
+            voice[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+            if offset:
+                entrance = min(round(0.012 * sample_rate), fade)
+                voice[:entrance] *= np.linspace(0, 1, entrance, dtype=np.float32)
+
+        played_until = start + len(voice)
+        audio[start:played_until] += voice
+        filled_until = max(filled_until, played_until)
+    audio = audio[:filled_until]
+    peak = np.max(np.abs(audio), initial=0)
+    if peak > 0.92:
+        audio *= 0.92 / peak
     return audio

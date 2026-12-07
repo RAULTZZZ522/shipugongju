@@ -79,28 +79,35 @@ def score_frame(score: dict, tick: int) -> int:
     return round((tick - grid["start_tick"]) * grid["seconds_per_tick"] * SAMPLE_RATE)
 
 
-def synthesize_score(score: dict, mode: str = "score"):
-    grid = score["grid"]
+def source_frames(score: dict, item: dict) -> tuple[int, int]:
+    origin = score["segment"]["start_s"]
+    return (round((item["source_start_s"] - origin) * SAMPLE_RATE),
+            round((item["source_end_s"] - origin) * SAMPLE_RATE))
+
+
+def note_frames(score: dict, note: dict, mode: str) -> tuple[int, int]:
     if mode == "timing":
-        origin = score["segment"]["start_s"]
-        frame_count = round(score["segment"]["duration_s"] * SAMPLE_RATE)
-        notes = [
-            Note(max(0, event["source_start_s"] - origin), min(frame_count / SAMPLE_RATE, event["source_end_s"] - origin),
-                 event["midi"], event["strength"])
-            for event in score["events"] if event["kind"] == "note"
-        ]
-        return synthesize(notes, frame_count, SAMPLE_RATE)
-    notes = [
-        Note(
-            score_frame(score, event["start_tick"]) / SAMPLE_RATE,
-            score_frame(score, event["start_tick"] + event["duration_ticks"]) / SAMPLE_RATE,
-            event["midi"], event["strength"],
-        )
-        for event in score["events"] if event["kind"] == "note"
-    ]
-    frame_count = (round(score["segment"]["duration_s"] * SAMPLE_RATE) if "beat_times_s" in grid
-                   else score_frame(score, grid["end_tick"]))
-    return synthesize(notes, frame_count, SAMPLE_RATE)
+        return source_frames(score, note)
+    start = note["start_tick"]
+    return score_frame(score, start), score_frame(score, start + note["duration_ticks"])
+
+
+def synthesize_score(score: dict, mode: str = "score", *, bounds: tuple[int, int] | None = None):
+    grid = score["grid"]
+    frame_count = (round(score["segment"]["duration_s"] * SAMPLE_RATE)
+                   if mode == "timing" or "beat_times_s" in grid else score_frame(score, grid["end_tick"]))
+    first, last = bounds if bounds is not None else (0, frame_count)
+    first, last = max(0, first), min(last, frame_count)
+    notes = []
+    for event in score["events"]:
+        if event["kind"] != "note":
+            continue
+        start, end = note_frames(score, event, mode)
+        if end > first and start < last:
+            # Keep the phase of notes already ringing where a clipped preview begins.
+            notes.append(Note((start - first) / SAMPLE_RATE, (min(end, last) - first) / SAMPLE_RATE,
+                              event["midi"], event["strength"]))
+    return synthesize(notes, max(0, last - first), SAMPLE_RATE, ring_out=True)
 
 
 def click_track(original, sample_rate: int, score: dict):
