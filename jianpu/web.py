@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from .chords import ChordError
-from .guitar import guitar_strum
+from .guitar import CHORD_PREVIEW_SECONDS, guitar_strum
 from .history import HistoryConflict, HistoryError
 from .lyrics import display_lyrics, lyrics_need_update
 from .pipeline import SAMPLE_RATE
@@ -246,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
         if path == "/media/chord.wav":
             symbol = parse_qs(query).get("symbol", [""])[0]
-            self.send_wav(wav_stream(guitar_strum(symbol, round(1.6 * SAMPLE_RATE))))
+            self.send_wav(wav_stream(guitar_strum(symbol, round(CHORD_PREVIEW_SECONDS * SAMPLE_RATE))))
             return
         match = MEASURE_MEDIA.fullmatch(path)
         if match:

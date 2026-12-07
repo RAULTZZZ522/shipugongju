@@ -16,7 +16,7 @@ import numpy as np
 import soundfile as sf
 
 from .chords import CHORD_ALGORITHM_VERSION, score_harmony, with_harmony
-from .guitar import guitar_strum
+from .guitar import CHORD_TAIL_SECONDS, guitar_strum
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
 from .pipeline import SAMPLE_RATE
@@ -308,13 +308,20 @@ class ScorePractice:
         if last <= first:
             raise PracticeError("这一小节太短，可以点和弦名试听。")
         melody, _ = sf.read(self.score_audio(version), start=first, stop=last, dtype="float32")
-        mix = 0.70 * melody
+        melody_frames = len(melody)
+        edge_fade = min(round(0.016 * SAMPLE_RATE), melody_frames // 2)
+        if edge_fade:
+            ramp = np.linspace(0, 1, edge_fade, dtype="float32")
+            melody[:edge_fade] *= ramp
+            melody[-edge_fade:] *= ramp[::-1]
+        mix = np.zeros(melody_frames + round(CHORD_TAIL_SECONDS * SAMPLE_RATE), dtype="float32")
+        mix[:melody_frames] = 0.70 * melody
         chords = measure["chords"]
         boundaries = [0, len(mix)]
         if len(chords) == 2:
             tick = measure.get("chord_change_tick", (start + end) // 2)
             split = score_frame(score, tick) - first
-            boundaries.insert(1, split if 0 < split < len(mix) else len(mix) // 2)
+            boundaries.insert(1, split if 0 < split < melody_frames else melody_frames // 2)
         for symbol, left, right in zip(chords, boundaries[:-1], boundaries[1:], strict=True):
             mix[left:right] += 0.64 * guitar_strum(symbol, right - left)
         return wav_stream(mix)

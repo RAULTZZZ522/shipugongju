@@ -8,6 +8,9 @@ from .chords import KINDS, NAMES, ChordError
 from .pipeline import SAMPLE_RATE
 
 
+CHORD_PREVIEW_SECONDS = 4.0
+CHORD_TAIL_SECONDS = 0.8
+
 OPEN_STRINGS = (40, 45, 50, 55, 59, 64)
 OPEN_SHAPES = {
     "C": (None, 3, 2, 0, 1, 0),
@@ -48,7 +51,7 @@ def guitar_strum(symbol: str, frames: int) -> np.ndarray:
         return audio
     pitches = guitar_voicing(symbol)
     spacing = min(round(0.012 * SAMPLE_RATE), frames // (4 * len(pitches)))
-    # Upper harmonics die away faster than the fundamental of a plucked string.
+    # The strum loses its bright attack quickly and the strings ring beneath it.
     for index, pitch in enumerate(pitches):
         start = index * spacing
         time = np.arange(frames - start) / SAMPLE_RATE
@@ -56,9 +59,11 @@ def guitar_strum(symbol: str, frames: int) -> np.ndarray:
         tone = np.zeros_like(time)
         for harmonic in range(1, 9):
             amplitude = np.sin(np.pi * harmonic * 0.19) / harmonic ** 1.28
-            tone += amplitude * np.sin(harmonic * phase) * np.exp(-time * (1.8 + 0.65 * harmonic))
+            attack_decay = np.exp(-time * (1.9 + 0.75 * harmonic))
+            sustain_decay = np.exp(-time * (0.35 + 0.22 * harmonic))
+            tone += amplitude * np.sin(harmonic * phase) * (0.64 * attack_decay + 0.36 * sustain_decay)
         attack = np.minimum(time / 0.004, 1)
-        release = np.minimum(time[::-1] / 0.055, 1)
+        release = np.minimum(time[::-1] / min(0.16, 0.24 * len(time) / SAMPLE_RATE), 1)
         audio[start:] += tone * attack * release * 0.89 ** index
     peak = np.max(np.abs(audio))
     return audio * (0.44 / max(float(peak), 0.8))

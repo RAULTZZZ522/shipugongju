@@ -66,18 +66,20 @@ def pick_melody(events, duration_s: float) -> list[Note]:
 def synthesize(notes: list[Note], frame_count: int, sample_rate: int) -> np.ndarray:
     import numpy as np
 
+    from .piano import piano_sample
+
     audio = np.zeros(frame_count, dtype=np.float32)
     for note in notes:
         start = max(0, round(note.start_s * sample_rate))
         end = min(frame_count, round(note.end_s * sample_rate))
         if end <= start:
             continue
-        time = np.arange(end - start) / sample_rate
-        frequency = 440 * 2 ** ((note.midi - 69) / 12)
-        phase = 2 * np.pi * frequency * time
-        attack = np.minimum(time / 0.012, 1)
-        release = np.minimum(time[::-1] / 0.035, 1)
-        envelope = attack * release * (0.55 + 0.45 * np.exp(-5 * time))
-        tone = np.sin(phase) + 0.24 * np.sin(2 * phase) + 0.08 * np.sin(3 * phase)
-        audio[start:end] = 0.5 * tone * envelope
+        sample = piano_sample(note.midi, sample_rate)[:end - start]
+        gain = 0.75 + 0.25 * note.strength
+        rendered = audio[start:start + len(sample)]
+        rendered[:] = sample * gain
+        # Damp the struck string at the note boundary, including when the next note is very close.
+        fade = min(round(0.055 * sample_rate), len(rendered) // 3)
+        if fade:
+            rendered[-fade:] *= np.arange(fade - 1, -1, -1) / fade
     return audio
