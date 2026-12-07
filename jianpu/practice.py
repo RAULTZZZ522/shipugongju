@@ -15,12 +15,12 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from .chords import CHORD_ALGORITHM_VERSION, score_harmony, with_harmony
-from .guitar import CHORD_TAIL_SECONDS, guitar_strum
+from .chords import CHORD_ALGORITHM_VERSION, measure_strums, score_harmony, with_harmony
+from .guitar import guitar_accompaniment, mix_with_piano
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
 from .pipeline import SAMPLE_RATE
-from .score import note_frames, score_frame, source_frames, synthesize_score
+from .score import note_frames, score_frame, score_guitar, source_frames, synthesize_score
 
 
 LOGGER = logging.getLogger(__name__)
@@ -82,6 +82,7 @@ class ScorePractice:
         self.deleted = False
         self.lock = Lock()
         self.chord_lock = Lock()
+        self.backing_lock = Lock()
         self.lyrics_lock = Lock()
         self.analyze_accompaniment = analyze_accompaniment
 
@@ -284,9 +285,20 @@ class ScorePractice:
             raise PracticeError("这个试听版本已失效。请重新打开谱面。")
         return path, events
 
-    def score_audio(self, version: int, mode: str = "score") -> Path:
+    def score_audio(self, version: int, mode: str = "score", arrangement: str = "piano") -> Path:
         with self.lock:
-            return self._audio_revision(version, mode)[0]
+            piano, _ = self._audio_revision(version, mode)
+        if arrangement == "piano":
+            return piano
+        score = self.score_with_chords().score
+        with self.backing_lock:
+            guitar = cached_wav(self.score_dir / "guitar.wav", lambda: score_guitar(score))
+            if arrangement == "guitar":
+                return guitar
+            return cached_wav(
+                piano.with_stem(piano.stem + "-with-guitar"),
+                lambda: mix_with_piano(sf.read(piano, dtype="float32")[0], sf.read(guitar, dtype="float32")[0]),
+            )
 
     def piano_clip(self, version: int, mode: str, first: int, last: int) -> np.ndarray:
         with self.lock:
@@ -320,20 +332,9 @@ class ScorePractice:
         first, last = score_frame(score, start), score_frame(score, end)
         if last <= first:
             raise PracticeError("这一小节太短，可以点和弦名试听。")
-        melody_frames = last - first
         piano = self.piano_clip(version, "score", first, last)
-        mix_frames = max(len(piano), melody_frames + round(CHORD_TAIL_SECONDS * SAMPLE_RATE))
-        mix = np.zeros(mix_frames, dtype="float32")
-        mix[:len(piano)] = 0.70 * piano
-        chords = measure["chords"]
-        boundaries = [0, len(mix)]
-        if len(chords) == 2:
-            tick = measure.get("chord_change_tick", (start + end) // 2)
-            split = score_frame(score, tick) - first
-            boundaries.insert(1, split if 0 < split < melody_frames else melody_frames // 2)
-        for symbol, left, right in zip(chords, boundaries[:-1], boundaries[1:], strict=True):
-            mix[left:right] += 0.64 * guitar_strum(symbol, right - left)
-        return wav_stream(mix)
+        spans = measure_strums(measure, lambda tick: score_frame(score, tick))
+        return wav_stream(mix_with_piano(piano, guitar_accompaniment(spans, offset=first)))
 
     def note_audio(self, note_id: str, version: int, mode: str = "score") -> BytesIO:
         score = self.view().score
@@ -342,6 +343,15 @@ class ScorePractice:
             raise PracticeError("找不到这个音，请重新选择。")
         first, last = note_frames(score, note, mode)
         return wav_stream(self.piano_clip(version, mode, first, last))
+
+
+def cached_wav(path: Path, render: Callable[[], np.ndarray]) -> Path:
+    if not path.is_file():
+        with TemporaryDirectory(prefix="mix-", dir=path.parent) as directory:
+            staged = Path(directory) / "track.wav"
+            sf.write(staged, render(), SAMPLE_RATE, subtype="PCM_16")
+            staged.replace(path)
+    return path
 
 
 def read_audio_slice(path: Path, first: int, last: int) -> BytesIO:

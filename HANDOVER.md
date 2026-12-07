@@ -1,5 +1,15 @@
 # 识谱工具交接文档
 
+### 2026 年 12 月 7 日更新 · 自动和弦伴奏
+
+整段简谱播放器默认选择「钢琴＋吉他伴奏」，也可单听吉他或钢琴。两种节奏模式共用同一条小节吉他音轨。播放中切换乐器会沿用当前进度。「只看小节和弦」及其历史记录有独立的连续伴奏播放器。分句、单音练习仍可单听钢琴。
+
+`jianpu/chords.py` 的 `measure_strums` 把谱面的和弦与换和弦位置换算成采样帧。旧谱缺少 `chord_change_tick` 时在该小节播放时长的中点换和弦。`jianpu/guitar.py` 合成吉他扫弦，只有最后一个和弦追加 0.8 秒尾音。整段与单小节合听共用这套逻辑。生成简谱时写出 `guitar.wav` 并将伴奏嵌入离线 `score.html`。
+
+网页整段试听走 `/media/jobs/<id>/{score,timing}.wav`，以 `arrangement=mix|guitar|piano` 选择声部。`jianpu/practice.py` 按旋律版本缓存混音，改音与撤回后复用吉他轨。仅和弦记录在和弦表的 `strums` 字段保存播放帧区间。打开缺少此字段的旧小节和弦表时，用原音恢复节拍并沿用已存和弦。若重建的小节数不同，则等分选段并在页面标明。
+
+## 项目概况
+
 当前旋律版本为 `accuracy-v3`，吉他小节和弦版本为 `guitar-bars-v1`。在 Windows 双击 `start-jianpu.cmd`，默认打开 `http://127.0.0.1:8765/`。导入歌曲并选择片段后，可生成主唱简谱，按原时值或按谱试听，也可分句、单音试听、改音、移动歌词和撤回。谱面自动保存，显示「已保存」后可在启动窗口按 Enter 退出，下次从「练习历史」继续。依赖安装和迁移步骤见 [README.md](README.md)。
 
 网页入口在 `jianpu/web.py`，界面和交互在 `jianpu/web_assets/`，后台识别与历史恢复由 `jianpu/workbench.py` 调度。`jianpu/analysis.py` 串联分轨、音高识别和节拍估计。简谱、原音选段、改音记录、歌词和和弦都在 `practice-history/practices.sqlite3`，退出后可备份整个 `practice-history/`。本机运行依赖 `.venv-audio/`、`.cache/python/` 和 `.cache/torch/` 中的解释器、依赖和模型。

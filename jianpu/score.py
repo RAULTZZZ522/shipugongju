@@ -14,7 +14,8 @@ from time import perf_counter
 
 import soundfile as sf
 
-from .chords import score_harmony, with_harmony
+from .chords import measure_strums, score_harmony, with_harmony
+from .guitar import guitar_accompaniment
 from .melody import Note, synthesize
 from .notation import build_score
 from .pipeline import SAMPLE_RATE
@@ -83,6 +84,11 @@ def source_frames(score: dict, item: dict) -> tuple[int, int]:
     origin = score["segment"]["start_s"]
     return (round((item["source_start_s"] - origin) * SAMPLE_RATE),
             round((item["source_end_s"] - origin) * SAMPLE_RATE))
+
+
+def score_guitar(score: dict):
+    spans = [span for bar in score["measures"] for span in measure_strums(bar, lambda tick: score_frame(score, tick))]
+    return guitar_accompaniment(spans)
 
 
 def note_frames(score: dict, note: dict, mode: str) -> tuple[int, int]:
@@ -158,12 +164,14 @@ def generate_score(
     score = with_harmony(score, chart)
     audition = synthesize_score(score)
     timing = synthesize_score(score, "timing") if rhythm else None
-    preview = render_preview(score, audition, SAMPLE_RATE, original, original_rate, timing=timing)
+    guitar = score_guitar(score)
+    preview = render_preview(score, audition, SAMPLE_RATE, original, original_rate, timing=timing, guitar=guitar)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".jianpu-score-", dir=output_dir.parent) as temp:
         stage = Path(temp) / "score"
         stage.mkdir()
         sf.write(stage / "score.wav", audition, SAMPLE_RATE, subtype="PCM_16")
+        sf.write(stage / "guitar.wav", guitar, SAMPLE_RATE, subtype="PCM_16")
         if timing is not None:
             sf.write(stage / "timing.wav", timing, SAMPLE_RATE, subtype="PCM_16")
         if diagnostics and original is not None and rhythm:

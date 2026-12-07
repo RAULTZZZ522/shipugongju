@@ -32,6 +32,7 @@ export class ScorePractice {
     this.original = byId("result-original");
     this.audition = byId("result-score");
     this.mode = byId("audition-mode");
+    this.arrangement = byId("audition-arrangement");
     this.audio = byId("practice-audio");
     this.lyricsButton = byId("identify-lyrics");
     this.refreshLyricsButton = byId("refresh-lyrics");
@@ -43,15 +44,19 @@ export class ScorePractice {
     this.lyricsButton.addEventListener("click", () => this.useLyrics());
     this.refreshLyricsButton.addEventListener("click", () => this.useLyrics(true));
     this.phraseSelect.addEventListener("change", () => this.select(this.phraseSelect.value, null));
-    this.mode.addEventListener("change", () => {
+    const switchAudition = (event) => {
       if (!this.session) return;
-      const playbackTime = this.audition.currentTime;
+      const playing = !this.audition.paused && !this.audition.ended;
+      const playbackTime = this.audition.ended ? 0 : this.audition.currentTime;
       this.audition.pause();
-      this.stopClip(true);
+      if (event.target === this.mode) this.stopClip(true);
       this.updateAudition();
       if (playbackTime > 0) this.audition.currentTime = playbackTime;
       if (this.playback.audio === this.audition) this.followAudition();
-    });
+      if (playing) this.audition.play().catch(() => this.playback.refresh());
+    };
+    this.mode.addEventListener("change", switchAudition);
+    this.arrangement.addEventListener("change", switchAudition);
     for (const mode of ["original", "score", "note"]) {
       byId("listen-" + mode).addEventListener("click", () => this.playClip(mode));
     }
@@ -168,7 +173,9 @@ export class ScorePractice {
   }
 
   updateAudition() {
-    const url = this.session.auditionModes[this.mode.value];
+    const track = this.session.auditionModes[this.mode.value];
+    const url = this.arrangement.value === "piano" ? track :
+      track + (track.includes("?") ? "&" : "?") + "arrangement=" + this.arrangement.value;
     if (this.audition.getAttribute("src") !== url) this.audition.src = url;
   }
 
@@ -458,6 +465,7 @@ export class ScorePractice {
     byId("listen-score").disabled = busy || !phrase;
     byId("listen-note").disabled = busy || !note;
     this.mode.disabled = busy;
+    this.arrangement.disabled = busy;
     for (const mode of ["original", "score"]) {
       byId("listen-" + mode).setAttribute("aria-pressed", String(this.clip?.mode === mode));
     }

@@ -45,6 +45,7 @@ HISTORY_ITEM = re.compile(rf"/api/history/{ID}")
 SELECTION_CHORD_API = re.compile(rf"/api/selection/chords/{ID}")
 SELECTION_CHORD_MEDIA = re.compile(rf"/media/selection/chords/{ID}\.wav")
 SELECTION_ACCOMPANIMENT_MEDIA = re.compile(rf"/media/selection/chords/{ID}/accompaniment\.wav")
+SELECTION_GUITAR_MEDIA = re.compile(rf"/media/selection/chords/{ID}/guitar\.wav")
 SONG_MEDIA = re.compile(rf"/media/songs/{ID}\.wav")
 JOB_API = re.compile(rf"/api/jobs/{ID}(/score)?")
 JOB_ACTION = re.compile(rf"/api/jobs/{ID}/(edit|save|lyrics)")
@@ -225,6 +226,12 @@ class Handler(BaseHTTPRequestHandler):
             if audio is not None:
                 self.send_wav(wav_stream(audio))
                 return
+        match = SELECTION_GUITAR_MEDIA.fullmatch(path)
+        if match:
+            media = workbench.selection_guitar(match[1], saved=parse_qs(query).get("saved") == ["1"])
+            if media is not None:
+                self.send_file(media, "audio/wav", audio=True)
+                return
         match = SONG_MEDIA.fullmatch(path)
         if match:
             song = workbench.get_song(match[1])
@@ -239,8 +246,11 @@ class Handler(BaseHTTPRequestHandler):
                 if mode == "accompaniment":
                     self.send_wav(wav_stream(self.practice_track(practice, vocals=False)))
                 else:
+                    arrangement = parse_qs(query).get("arrangement", ["piano"])[0]
+                    if arrangement not in ("piano", "guitar", "mix"):
+                        raise InputError("请选择钢琴、吉他或合奏。")
                     media = practice.original if mode == "original" else practice.score_audio(
-                        self.media_version(practice, query), mode,
+                        self.media_version(practice, query), mode, arrangement,
                     )
                     self.send_file(media, "audio/wav", audio=True)
                 return
@@ -298,8 +308,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def show_chord_chart(self, result: dict, chart: dict | None) -> None:
         measures = chart["measures"] if chart else ()
+        guitar_url = f'/media/selection/chords/{result["id"]}/guitar.wav'
+        if result.get("original_url"):
+            guitar_url += "?saved=1"
         self.send_json({
-            **result, "measures_html": "".join(f"<li>{measure_heading(measure, audition=True)}</li>" for measure in measures)
+            **result, "measures_html": "".join(f"<li>{measure_heading(measure, audition=True)}</li>" for measure in measures),
+            "guitar_url": guitar_url if chart and chart.get("strums") else None,
         })
 
     def media_version(self, practice: ScorePractice, query: str) -> int:

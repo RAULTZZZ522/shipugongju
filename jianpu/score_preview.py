@@ -143,7 +143,7 @@ def render_measure(
 
 
 def render_preview(score: dict, melody, melody_rate: int, original=None, original_rate: int | None = None, *,
-                   timing=None) -> str:
+                   timing=None, guitar=None) -> str:
     key, tempo, meter, segment = (score[field] for field in ("key", "tempo", "meter", "segment"))
     mode = "大调" if key["mode"] == "major" else "小调"
     key_label = f'1 = {key["do"]} · {key["tonic"]}{mode}'
@@ -157,6 +157,8 @@ def render_preview(score: dict, melody, melody_rate: int, original=None, origina
     notices = '<p class="notice">简谱有些地方可能不准，可以听原唱对照。</p>' if score["review"] else ""
     players = audio_player("按原唱节奏", timing, melody_rate) if timing is not None else ""
     players += audio_player("按简谱节奏" if timing is not None else "简谱试听", melody, melody_rate)
+    if guitar is not None:
+        players += audio_player("自动和弦伴奏 · 吉他", guitar, melody_rate)
     if original is not None:
         players += audio_player("原唱片段", original, original_rate)
     preview_file = Path(__file__).with_name("score_preview.html")

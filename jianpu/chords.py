@@ -174,6 +174,36 @@ class BarGrid(NamedTuple):
         return cls(measure_spans(rhythm, first, last, duration), rhythm.pulse_ticks, rhythm.time_at_tick)
 
 
+def measure_strums(measure: dict, frame_at_tick: Callable[[int], int]) -> list[tuple[str, int, int]]:
+    """Map the chord labels of one (possibly partial) measure onto the playback clock."""
+    chords = measure["chords"]
+    left, right = (frame_at_tick(measure[key]) for key in ("start_tick", "end_tick"))
+    edges = [left, right]
+    if len(chords) == 2:
+        tick = measure.get("chord_change_tick")
+        split = frame_at_tick(tick) if tick is not None else left
+        edges.insert(1, split if left < split < right else (left + right) // 2)
+    return [(symbol, start, end) for symbol, start, end in zip(chords, edges[:-1], edges[1:], strict=True)
+            if end > start]
+
+
+def chart_with_strums(chart: dict, grid: BarGrid, frames: int) -> dict:
+    def frame_at_tick(tick: int) -> int:
+        return max(0, min(frames, round(grid.time_at_tick(tick) * SAMPLE_RATE)))
+
+    entries = chart["measures"]
+    if len(entries) == len(grid.measures):
+        spans = [span for bar, entry in zip(grid.measures, entries, strict=True)
+                 for span in measure_strums({**bar, **entry}, frame_at_tick)]
+        return {**chart, "strums": spans}
+    # Old chord-only records have no bar boundaries. Keep their labels if the excerpt's new beat map differs.
+    spans = []
+    for index, entry in enumerate(entries):
+        left, right = (round(i * frames / len(entries)) for i in (index, index + 1))
+        spans.extend(measure_strums({"start_tick": left, "end_tick": right, "chords": entry["chords"]}, int))
+    return {**chart, "strums": spans, "estimated_bar_timing": True}
+
+
 def melody_chords(score: dict) -> list[list[str]]:
     """Supply a playable harmony when the entire excerpt lacks backing evidence."""
     key = score["key"]

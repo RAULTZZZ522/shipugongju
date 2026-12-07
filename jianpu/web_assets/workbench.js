@@ -6,6 +6,7 @@ const track = byId("source-audio");
 const timeline = byId("timeline");
 const waveform = byId("waveform");
 const selectionChordAudio = byId("selection-chord-audio");
+const selectionGuitar = byId("selection-guitar");
 const saveSelectionButton = byId("save-selection-chords");
 const inputs = { start: byId("start-time"), end: byId("end-time") };
 const handles = { start: byId("start-handle"), end: byId("end-handle") };
@@ -34,6 +35,7 @@ let deletingHistoryId = null;
 const chordPreview = new ChordPreview(document.querySelector("main"), () => {
   track.pause();
   selectionChordAudio.pause();
+  selectionGuitar.pause();
   practice.pauseAll();
 });
 
@@ -46,6 +48,7 @@ const practice = new ScorePractice({
     chordPreview.stop();
     track.pause();
     selectionChordAudio.pause();
+    selectionGuitar.pause();
   },
 });
 
@@ -105,18 +108,24 @@ function clearSelectionChords() {
   byId("selection-chord-list").replaceChildren();
   byId("selection-chord-source").hidden = true;
   selectionChordAudio.hidden = true;
-  if (selectionChordAudio.hasAttribute("src")) {
-    selectionChordAudio.pause();
-    selectionChordAudio.removeAttribute("src");
-    selectionChordAudio.load();
+  byId("selection-guitar-player").hidden = true;
+  for (const player of [selectionChordAudio, selectionGuitar]) {
+    if (player.hasAttribute("src")) {
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+    }
   }
   selectionChordStatus("");
 }
 
 function renderSelectionChords(result) {
   byId("selection-chord-list").innerHTML = result.measures_html;
+  byId("selection-guitar-player").hidden = !result.guitar_url;
+  if (result.guitar_url) selectionGuitar.src = result.guitar_url;
   byId("selection-chords").hidden = false;
-  selectionChordStatus(result.chord_error || "", result.chord_error ? "failed" : "");
+  const timingHint = result.chords?.estimated_bar_timing ? "这条旧记录缺少小节拍点，伴奏按等长小节播放。" : "";
+  selectionChordStatus(result.chord_error || timingHint, result.chord_error ? "failed" : "");
 }
 
 async function identifySelectionChords() {
@@ -641,6 +650,7 @@ track.addEventListener("play", () => {
   if (track.paused) return;
   chordPreview.stop();
   selectionChordAudio.pause();
+  selectionGuitar.pause();
   practice.pauseAll();
   setPlaying(true);
   playFrame = requestAnimationFrame(tickPlayback);
@@ -660,11 +670,14 @@ track.addEventListener("ended", () => {
 track.addEventListener("error", () => {
   if (song) trackMessage("原音无法播放，请重新导入歌曲。", true);
 });
-selectionChordAudio.addEventListener("play", () => {
-  if (selectionChordAudio.paused) return;
-  chordPreview.stop();
-  track.pause();
-  practice.pauseAll();
-});
+for (const [player, other] of [[selectionChordAudio, selectionGuitar], [selectionGuitar, selectionChordAudio]]) {
+  player.addEventListener("play", () => {
+    if (player.paused) return;
+    chordPreview.stop();
+    other.pause();
+    track.pause();
+    practice.pauseAll();
+  });
+}
 byId("selection-form").addEventListener("submit", submitSelection);
 byId("identify-selection-chords").addEventListener("click", identifySelectionChords);

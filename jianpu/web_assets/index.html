@@ -86,6 +86,10 @@
       <p class="practice-time" id="selection-chord-source" hidden></p>
       <audio id="selection-chord-audio" controls preload="metadata" aria-label="保存的原音选段" hidden></audio>
       <p class="score-tool-status" id="selection-chord-status" role="status"></p>
+      <div id="selection-guitar-player" hidden>
+        <h3>自动和弦伴奏</h3>
+        <audio id="selection-guitar" controls preload="none" aria-label="连续播放各小节的吉他伴奏"></audio>
+      </div>
       <p class="legend">点和弦名试听吉他。</p>
       <ol class="chord-chart" id="selection-chord-list" aria-label="各小节的吉他和弦"></ol>
       <p class="chord-preview-status" data-chord-preview-status role="status"></p>
@@ -135,6 +139,11 @@
         <div class="result-player">
           <div class="audition-heading">
             <h3>简谱试听</h3>
+            <select id="audition-arrangement" aria-label="简谱伴奏方式">
+              <option value="mix">钢琴＋吉他伴奏</option>
+              <option value="guitar">只听吉他伴奏</option>
+              <option value="piano">只听钢琴旋律</option>
+            </select>
             <select id="audition-mode" aria-label="简谱试听方式" hidden>
               <option value="timing">按原唱节奏</option>
               <option value="score">按简谱节奏</option>

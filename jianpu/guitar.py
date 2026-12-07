@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 from .chords import KINDS, NAMES, ChordError
@@ -67,3 +69,24 @@ def guitar_strum(symbol: str, frames: int) -> np.ndarray:
         audio[start:] += tone * attack * release * 0.89 ** index
     peak = np.max(np.abs(audio))
     return audio * (0.44 / max(float(peak), 0.8))
+
+
+def guitar_accompaniment(spans: list, *, offset: int = 0) -> np.ndarray:
+    """Strum each printed chord, releasing the final one after the bar line."""
+    if not spans:
+        return np.zeros(0, dtype=np.float32)
+    tail = round(CHORD_TAIL_SECONDS * SAMPLE_RATE)
+    audio = np.zeros(spans[-1][2] - offset + tail, dtype=np.float32)
+    render = lru_cache(maxsize=16)(guitar_strum)
+    for index, (symbol, start, end) in enumerate(spans):
+        if index == len(spans) - 1:
+            end += tail
+        audio[start - offset:end - offset] = render(symbol, end - start)
+    return audio
+
+
+def mix_with_piano(piano: np.ndarray, guitar: np.ndarray) -> np.ndarray:
+    mix = np.zeros(max(len(piano), len(guitar)), dtype=np.float32)
+    mix[:len(piano)] = 0.70 * piano
+    mix[:len(guitar)] += 0.64 * guitar
+    return mix
