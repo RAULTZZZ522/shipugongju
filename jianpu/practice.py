@@ -70,6 +70,8 @@ class ScorePractice:
         self.history = history
         self.id = practice_id
         self.score = saved.score if saved else json.loads((self.score_dir / "score.json").read_text(encoding="utf-8"))
+        self.initial_harmony = self.score.get("chord_algorithm_version")
+        self.harmony_checked = self.initial_harmony == CHORD_ALGORITHM_VERSION
         self.version = saved.version if saved else 0
         self.audio_versions = [(self.version, self.score["events"])]
         self.undo_stack = saved.undo_stack if saved else []
@@ -120,11 +122,16 @@ class ScorePractice:
         """Upgrade a saved score on first open, retaining concurrent lyric and pitch edits."""
         with self.chord_lock:
             snapshot = self.view()
-            if snapshot.score.get("chord_algorithm_version") == CHORD_ALGORITHM_VERSION:
+            if self.harmony_checked:
                 return snapshot
             chart = score_harmony(snapshot.score, self.original, self.analyze_accompaniment)
             with self.lock:
                 self._check_available()
+                self.harmony_checked = True
+                if (self.initial_harmony == "guitar-bars-v1" and self.score.get("chord_basis") == "accompaniment"
+                        and chart["basis"] == "melody"):
+                    # Keep the actual backing if this session could only derive a melody-based fallback.
+                    return self.snapshot()
                 self.score = with_harmony(self.score, chart)
                 self.chords_dirty = True
                 self._save()
@@ -291,12 +298,13 @@ class ScorePractice:
         if arrangement == "piano":
             return piano
         score = self.score_with_chords().score
+        backing_name = "guitar" if score.get("chord_algorithm_version") == self.initial_harmony else CHORD_ALGORITHM_VERSION
         with self.backing_lock:
-            guitar = cached_wav(self.score_dir / "guitar.wav", lambda: score_guitar(score))
+            guitar = cached_wav(self.score_dir / f"{backing_name}.wav", lambda: score_guitar(score))
             if arrangement == "guitar":
                 return guitar
             return cached_wav(
-                piano.with_stem(piano.stem + "-with-guitar"),
+                piano.with_stem(f"{piano.stem}-with-{backing_name}"),
                 lambda: mix_with_piano(sf.read(piano, dtype="float32")[0], sf.read(guitar, dtype="float32")[0]),
             )
 

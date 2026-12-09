@@ -18,18 +18,20 @@ from .stems import saved_excerpt_bounds
 
 
 CHORD_STEP = SAMPLE_RATE // 20
-CHORD_ALGORITHM_VERSION = "guitar-bars-v1"
+CHORD_ALGORITHM_VERSION = "guitar-bars-v2"
 RATE = SAMPLE_RATE // 2
 HOP = 512
-KINDS = ("", "m", "7")
-INTERVALS = ((0, 4, 7), (0, 3, 7), (0, 4, 7, 10))
+KINDS = ("", "m", "7", "m7", "maj7", "sus4", "sus2")
+INTERVALS = ((0, 4, 7), (0, 3, 7), (0, 4, 7, 10), (0, 3, 7, 10), (0, 4, 7, 11), (0, 5, 7), (0, 2, 7))
 PITCHES = tuple(tuple((root + interval) % 12 for interval in intervals)
                 for root in range(12) for intervals in INTERVALS)
-NAMES = tuple((MINOR_NAMES if kind == "m" else MAJOR_NAMES)[root] + kind
+NAMES = tuple((MINOR_NAMES if kind in ("m", "m7") else MAJOR_NAMES)[root] + kind
               for root in range(12) for kind in KINDS)
 TRIADS = np.array([pitches[:3] for pitches in PITCHES])
-SEVENTHS = (TRIADS[:, 0] + 10) % 12
-IS_SEVENTH = np.array([len(pitches) == 4 for pitches in PITCHES])
+KINDS_BY_CHORD = np.tile(KINDS, 12)
+SEVENTHS = (TRIADS[:, 0] + np.where(KINDS_BY_CHORD == "maj7", 11, 10)) % 12
+IS_SEVENTH = np.isin(KINDS_BY_CHORD, ("7", "m7", "maj7"))
+IS_SUSPENDED = np.isin(KINDS_BY_CHORD, ("sus4", "sus2"))
 MASKS = np.array([[pitch in chord for pitch in range(12)] for chord in PITCHES], dtype=float)
 LOGGER = logging.getLogger(__name__)
 
@@ -94,7 +96,7 @@ def spectral_octaves(stem: np.ndarray, centers: np.ndarray, octaves: int, *, voc
     if np.max(np.abs(wave)) < 1e-5:
         return np.zeros((octaves, 12, len(centers))), np.zeros(len(centers))
 
-    # Three bins per semitone keep nearby pitches distinct while allowing small tuning offsets.
+    # Work on the cleaned instrument stem at half rate.
     wave = signal.resample_poly(wave, 1, 2)
     wave = np.pad(wave, (0, max(0, 2 * RATE - len(wave))))
     retained = 1.0
@@ -102,19 +104,52 @@ def spectral_octaves(stem: np.ndarray, centers: np.ndarray, octaves: int, *, voc
         voice = vocals.mean(axis=1) if channel is None else vocals[:, channel]
         voice = signal.resample_poly(voice, 1, 2)
         wave, retained = suppress_vocal_bleed(wave, np.pad(voice, (0, len(wave) - len(voice))), centers)
-    spectrum = np.abs(librosa.cqt(
-        wave, sr=RATE, hop_length=HOP, fmin=librosa.midi_to_hz(24), n_bins=36 * octaves,
-        bins_per_octave=36, tuning=0.0, filter_scale=0.8,
-    ))
-    harmonic, _ = librosa.decompose.hpss(spectrum, kernel_size=(11, 9), margin=1.4)
+    resolved, tonal_fraction = resolved_strings(wave, centers, octaves)
+    # Constant-Q bands retain quieter, overlapping strings that can be absent from the resolved peak set.
+    bands = np.abs(librosa.cqt(wave, sr=RATE, hop_length=HOP, fmin=librosa.midi_to_hz(24),
+                               n_bins=36 * octaves, bins_per_octave=36, tuning=0.0, filter_scale=0.8))
+    sustained, _ = librosa.decompose.hpss(bands, kernel_size=(11, 9), margin=1.4)
+    band_peaks = ndimage.maximum_filter1d(sustained, 3, axis=0, mode="nearest")[::3]
+    band_notes = ndimage.uniform_filter1d(band_peaks, 3, axis=-1, mode="nearest").clip(0)
+    frames = np.minimum(np.rint(centers / (2 * HOP)).astype(int), band_notes.shape[-1] - 1)
+    band_notes = band_notes[:, frames]
+    notes = (band_notes / np.maximum(band_notes.sum(axis=0), 1e-8)
+             + resolved / np.maximum(resolved.sum(axis=0), 1e-8))
+    return notes.reshape(octaves, 12, -1), tonal_fraction * retained
+
+
+def resolved_strings(wave: np.ndarray, centers: np.ndarray, octaves: int) -> tuple[np.ndarray, np.ndarray]:
+    import librosa
+
+    fft = 8192
+    spectrum = np.abs(librosa.stft(wave, n_fft=fft, win_length=4096 if octaves > 3 else fft, hop_length=HOP))
+    limit = min(len(spectrum), ceil(fft * librosa.midi_to_hz(24 + 12 * octaves) / RATE) + 2)
+    spectrum = spectrum[:limit]
+    harmonic, _ = librosa.decompose.hpss(spectrum, kernel_size=(7, 13), margin=1.2)
     frames = np.minimum(np.rint(centers / (2 * HOP)).astype(int), spectrum.shape[-1] - 1)
-    peaks = ndimage.maximum_filter1d(harmonic, 3, axis=0, mode="nearest")[::3]
-    smoothed = ndimage.uniform_filter1d(peaks, 3, axis=-1, mode="nearest")
+    frame_peak = harmonic.max(axis=0)
+    bins, columns = np.nonzero((harmonic[1:-1] > harmonic[:-2]) & (harmonic[1:-1] >= harmonic[2:])
+                               & (harmonic[1:-1] > 0.033 * frame_peak))
+    bins += 1
+    # Locate individual string peaks between FFT bins so neighboring semitones do not inherit the same energy.
+    a, b, c = np.log(np.maximum(harmonic[bins[None, :] + np.array([[-1], [0], [1]]), columns], 1e-12))
+    shift = (0.5 * (a - c) / np.minimum(a - 2 * b + c, -1e-6)).clip(-0.5, 0.5)
+    pitch = librosa.hz_to_midi((bins + shift) * RATE / fft)
+    strength = harmonic[bins, columns]
+    stable = (pitch >= 40) & (strength > 0.15 * frame_peak[columns])
+    circular = np.sum(strength[stable] * np.exp(2j * np.pi * pitch[stable]))
+    tuning = np.angle(circular) / (2 * np.pi) if abs(circular) > 0.35 * strength[stable].sum() else 0.0
+    notes = np.rint(pitch - tuning).astype(int) - 24
+    usable = (notes >= 0) & (notes < octaves * 12)
+    salience = np.zeros((12 * octaves, harmonic.shape[1]), dtype=np.float32)
+    np.maximum.at(salience, (notes[usable], columns[usable]), strength[usable])
+    salience[19:] = np.maximum(salience[19:] - 0.22 * salience[:-19], 0.3 * salience[19:])
+    smoothed = ndimage.uniform_filter1d(salience, 3, axis=-1, mode="nearest").clip(0) ** 0.8
     tonal_power = (harmonic ** 2).sum(axis=0)
     total_power = (spectrum ** 2).sum(axis=0)
     fraction = tonal_power / np.maximum(total_power, 1e-12)
     tonal_fraction = np.sqrt(ndimage.uniform_filter1d(fraction, 5, mode="nearest")[frames].clip(0, 1))
-    return smoothed[:, frames].reshape(octaves, 12, -1), tonal_fraction * retained
+    return smoothed[:, frames], tonal_fraction
 
 
 def accompaniment_profiles(
@@ -128,11 +163,16 @@ def accompaniment_profiles(
     chroma = normalize(np.einsum("o,opt->tp", (0.26, 0.85, 1.0, 0.9, 0.6, 0.3), instruments))
     bass_weights = (1.0, 0.72, 0.16)
     bass_profile = normalize(np.einsum("o,opt->tp", bass_weights, low_end))
-    instrument_low = normalize(np.einsum("o,opt->tp", bass_weights, instruments[:3]))
+    # A guitar voicing can have a louder fifth than root. Use the lowest clearly sounding string.
+    register = instruments.reshape(72, -1)[14:38]
+    sounding = register > 0.19 * instruments.max(axis=(0, 1))
+    lowest = np.argmax(sounding, axis=0) + 14
+    low_register = normalize(np.einsum("o,opt->tp", bass_weights, instruments[:3]))
+    instrument_low = (0.5 * np.eye(12)[lowest % 12] * sounding.any(axis=0)[:, None] + 0.5 * low_register)
     other_rms = stem_rms(other, edges) * other_fraction
     bass_rms = stem_rms(bass, edges) * bass_fraction
     bass_weight = np.minimum(1.0, bass_rms / np.maximum(0.0004, 0.25 * other_rms))[:, None]
-    low = bass_weight * bass_profile + 0.42 * (1 - bass_weight) * instrument_low
+    low = bass_weight * bass_profile + 0.62 * (1 - bass_weight) * instrument_low
     # A loud vocal or drum stem can also leave a nearly inaudible tonal residue.
     vocal_rms = stem_rms(vocals, edges)
     interference = np.maximum(vocal_rms, stem_rms(drums, edges))
@@ -140,14 +180,23 @@ def accompaniment_profiles(
 
 
 def audio_fit(chroma: np.ndarray, bass: np.ndarray) -> np.ndarray:
+    root, color, fifth = TRIADS.T
+    # The third (or suspended note) distinguishes shapes sharing the same bass and fifth.
     tones = np.maximum(chroma, 0.20 * bass)
     support = np.minimum(tones[:, TRIADS] / 0.14, 1.0).mean(axis=2)
-    coverage = chroma @ MASKS.T
-    # A dominant seventh needs evidence for both the major third and the seventh.
-    seventh_cost = IS_SEVENTH * (0.115 + np.maximum(0, 0.09 - chroma[:, SEVENTHS])
-                                 + np.maximum(0, 0.09 - chroma[:, TRIADS[:, 1]]))
-    return (1.55 * coverage + 0.32 * support + 0.18 * bass[:, TRIADS[:, 0]]
-             + 0.05 * (bass @ MASKS.T) - seventh_cost)
+    score = (1.55 * (chroma[:, root] + chroma[:, color] + chroma[:, fifth]) + 0.32 * support
+             + 0.32 * bass[:, root] + 0.045 * (bass[:, root] + bass[:, color] + bass[:, fifth]))
+    # Only reward an extension above the local noise floor, with independent evidence for the third.
+    floor = np.median(chroma, axis=1, keepdims=True)
+    seventh = chroma[:, SEVENTHS] - 0.33 * floor
+    score += IS_SEVENTH * (1.55 * seventh - 0.083 - 0.60 * np.maximum(0, 0.07 - chroma[:, color]))
+    third = np.maximum(chroma[:, (root + 3) % 12], chroma[:, (root + 4) % 12])
+    score -= IS_SUSPENDED * (0.19 + 0.55 * third)
+    # Extensions can distinguish voicings of the same root. Cap their influence on the root itself.
+    by_root = score.reshape(-1, 12, len(KINDS))
+    basic = by_root[:, :, :3].max(axis=2, keepdims=True)
+    by_root -= 0.85 * (by_root.max(axis=2, keepdims=True) - basic)
+    return score
 
 
 class BarGrid(NamedTuple):
@@ -232,6 +281,7 @@ def melody_chords(score: dict) -> list[list[str]]:
             note_index += 1
         if pitches.sum():
             scores = MASKS @ (pitches / pitches.sum()) + prior - 0.28 * IS_SEVENTH
+            scores[IS_SUSPENDED | np.isin(KINDS_BY_CHORD, ("m7", "maj7"))] = -np.inf
             scores[previous] += 0.06
             previous = int(scores.argmax())
         result.append([NAMES[previous]])
@@ -239,7 +289,7 @@ def melody_chords(score: dict) -> list[list[str]]:
 
 
 def choose_bar(
-    integrals: np.ndarray, times: np.ndarray, on_beat: np.ndarray, prior: np.ndarray,
+    integrals: np.ndarray, times: np.ndarray, split_costs: np.ndarray, prior: np.ndarray,
 ) -> tuple[list[str], int | None]:
     # Compare the whole measure with the two sustained spans on either side of a musical subdivision.
     total = integrals[-1] - integrals[0]
@@ -264,14 +314,20 @@ def choose_bar(
     # Charge for adding a chord. A passing bass tone alone cannot justify a split.
     fixed = (share[:, None] * left_ranks + (1 - share[:, None]) * right_ranks).max(axis=1)
     gain = share * left_ranks.max(axis=1) + (1 - share) * right_ranks.max(axis=1) - fixed
-    gain -= np.where(on_beat, 0.065, 0.095) + 0.03 * (first // len(KINDS) == last // len(KINDS))
+    gain -= split_costs + 0.04 * (first // len(KINDS) == last // len(KINDS))
     durations = np.r_[times[1:-1] - times[0], times[-1] - times[1:-1]]
     supported = (mass[1:] >= 0.25 * durations) & (second[1:] >= 0.095) & (concentration[1:] >= 0.38)
     contrast = np.abs(upper[1:1 + count] - upper[1 + count:]).sum(axis=1)
     valid = supported[:count] & supported[count:] & (contrast >= 0.33) & (first != last)
     split = int(np.argmax(np.where(valid, gain, -np.inf)))
     if valid[split] and gain[split] > 0:
-        return [NAMES[first[split]], NAMES[last[split]]], split
+        before, after = first[split], last[split]
+        # Once a change is established, place this pair where the audio changes.
+        # The strong on-beat preference used to decide *whether* to split can otherwise move an actual change early.
+        same_pair = valid & (first == before) & (last == after)
+        fit = share * left_ranks[:, before] + (1 - share) * right_ranks[:, after] - 0.1 * split_costs
+        boundary = int(np.argmax(np.where(same_pair, fit, -np.inf)))
+        return [NAMES[before], NAMES[after]], boundary
     return [NAMES[single]], None
 
 
@@ -286,17 +342,16 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
     low = np.minimum(bass, persistent) + 0.24 * np.maximum(0, bass - persistent)
     density = np.column_stack((weight, weight[:, None] * chroma, weight[:, None] * low))
     cumulative = np.vstack((np.zeros(density.shape[1]), np.cumsum(density * np.diff(edges)[:, None], axis=0)))
-    # Break near ties with the backing heard across the excerpt, shared by both score views.
     average = cumulative[-1, 1:] / max(cumulative[-1, 0], 1e-12)
     prior = 0.045 * audio_fit(average[None, :12], average[None, 12:])[0]
     bars = []
     change_ticks = {}
     pulse = grid.pulse_ticks
-    step = max(1, pulse // 2)
+    step = max(1, pulse // 4)
     for index, bar in enumerate(grid.measures):
         first, last = bar["start_tick"], bar["end_tick"]
         splits = [tick for tick in range((first // step + 1) * step, last, step)
-                  if min(tick - first, last - tick) >= 0.8 * pulse]
+                  if min(tick - first, last - tick) >= 0.60 * pulse]
         times = np.clip([grid.time_at_tick(tick) for tick in (first, *splits, last)], edges[0], edges[-1])
         if index == 0:
             times[0] = edges[0]
@@ -306,10 +361,11 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
         inner = (times[1:-1] - times[0] >= 0.20) & (times[-1] - times[1:-1] >= 0.20)
         times = times[np.r_[True, inner, True]]
         split_ticks = np.array(splits, dtype=int)[inner]
-        beats = split_ticks % pulse == 0
+        costs = np.where(split_ticks % pulse == 0, 0.065,
+                         np.where(2 * split_ticks % pulse == 0, 0.095, 0.135))
         frames = np.clip(np.searchsorted(edges, times, side="right") - 1, 0, len(density) - 1)
         integrals = cumulative[frames] + density[frames] * (times - edges[frames])[:, None]
-        symbols, split = choose_bar(integrals, times, beats, prior)
+        symbols, split = choose_bar(integrals, times, costs, prior)
         bars.append(symbols)
         if split is not None:
             change_ticks[bar["number"]] = int(split_ticks[split])
@@ -360,7 +416,7 @@ def score_harmony(score: dict, original: Path | None, analyze: Callable[[dict], 
 
 
 def with_harmony(score: dict, chart: dict) -> dict:
-    measures = [{**bar, **entry}
+    measures = [{**{k: v for k, v in bar.items() if k != "chord_change_tick"}, **entry}
                 for bar, entry in zip(score["measures"], chart["measures"], strict=True)]
     return {**score, "measures": measures, "chord_algorithm_version": chart["algorithm_version"],
             "chord_basis": chart["basis"]}

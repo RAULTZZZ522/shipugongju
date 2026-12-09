@@ -292,7 +292,7 @@ class Workbench:
                 chart = self.chord_chart(excerpt)
         except (ChordError, PracticeError) as error:
             # The retained source is still playable when the new chart cannot be generated.
-            return {**practice.response(practice_id), "chords": saved.chords if current_chart else None,
+            return {**practice.response(practice_id), "chords": saved.chords if saved.chords.get("measures") else None,
                     "chord_error": str(error)}
         with self.lock:
             current = self.practices.get(practice_id)
