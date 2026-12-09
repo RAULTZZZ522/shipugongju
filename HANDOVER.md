@@ -2,7 +2,7 @@
 
 ## 2026 年 12 月 9 日更新 · 每个小节一个吉他和弦
 
-现在支持大三、小三、属七、小七、大七、挂四与挂二和弦。`jianpu/chords.py` 的 `spectral_octaves` 合并恒 Q 频带与经过调音偏差校正的频谱峰值。贝斯分轨和乐器低音共同提示根音，`audio_fit` 分别判断根音及和弦类型。`decode_measures` 以小节线为边界，按时长和伴奏信号的可靠程度累积证据，选出整小节得分最高的和弦。`jianpu/guitar.py` 的移调指法顺序与 `KINDS` 一致。
+现在支持大三、小三、属七、小七、大七、挂四与挂二和弦。`jianpu/chords.py` 的 `spectral_octaves` 合并恒 Q 频带与经过调音偏差校正的频谱峰值。贝斯分轨和乐器低音共同提示根音，`audio_fit` 分别判断根音及和弦类型。`spectral_octaves` 压低相邻半音的频谱泄漏，程序从局部音高峰值中选择最低弦音。`audio_fit` 会降低紧邻强音的七音权重。`decode_measures` 同时评估整小节和约 450 毫秒的重叠短窗，按各帧在小节内的时长和伴奏信号的可靠程度汇总，每小节只输出一个和弦。`jianpu/guitar.py` 的移调指法顺序与 `KINDS` 一致。
 
 重新打开历史简谱会按原谱小节重新分析保存的原音，并更新吉他轨与合奏。若只能从旋律配和弦，优先采用旧谱中占用拍数较多的伴奏和弦，等长时选前一个。独立和弦练习同样优先重新分析原音。无法分析时按已存演奏时长选一个和弦。
 
@@ -16,7 +16,7 @@
 
 ## 项目概况
 
-当前旋律版本为 `accuracy-v3`，吉他小节和弦版本为 `guitar-bars-v3`。在 Windows 双击 `start-jianpu.cmd`，默认打开 `http://127.0.0.1:8765/`。导入歌曲并选择片段后，可生成主唱简谱，按原时值或按谱试听，也可分句、单音试听、改音、移动歌词和撤回。谱面自动保存，显示「已保存」后可在启动窗口按 Enter 退出，下次从「练习历史」继续。依赖安装和迁移步骤见 [README.md](README.md)。
+当前旋律版本为 `accuracy-v3`，吉他小节和弦版本为 `guitar-bars-v4`。在 Windows 双击 `start-jianpu.cmd`，默认打开 `http://127.0.0.1:8765/`。导入歌曲并选择片段后，可生成主唱简谱，按原时值或按谱试听，也可分句、单音试听、改音、移动歌词和撤回。谱面自动保存，显示「已保存」后可在启动窗口按 Enter 退出，下次从「练习历史」继续。依赖安装和迁移步骤见 [README.md](README.md)。
 
 网页入口在 `jianpu/web.py`，界面和交互在 `jianpu/web_assets/`，后台识别与历史恢复由 `jianpu/workbench.py` 调度。`jianpu/analysis.py` 串联分轨、音高识别和节拍估计。简谱、原音选段、改音记录、歌词和和弦都在 `practice-history/practices.sqlite3`，退出后可备份整个 `practice-history/`。本机运行依赖 `.venv-audio/`、`.cache/python/` 和 `.cache/torch/` 中的解释器、依赖和模型。
 

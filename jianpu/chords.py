@@ -18,7 +18,7 @@ from .stems import saved_excerpt_bounds
 
 
 CHORD_STEP = SAMPLE_RATE // 20
-CHORD_ALGORITHM_VERSION = "guitar-bars-v3"
+CHORD_ALGORITHM_VERSION = "guitar-bars-v4"
 RATE = SAMPLE_RATE // 2
 HOP = 512
 KINDS = ("", "m", "7", "m7", "maj7", "sus4", "sus2")
@@ -113,6 +113,10 @@ def spectral_octaves(stem: np.ndarray, centers: np.ndarray, octaves: int, *, voc
     band_notes = ndimage.uniform_filter1d(band_peaks, 3, axis=-1, mode="nearest").clip(0)
     frames = np.minimum(np.rint(centers / (2 * HOP)).astype(int), band_notes.shape[-1] - 1)
     band_notes = band_notes[:, frames]
+    # A loud string spills into adjacent constant-Q bins, especially in the low register.
+    padded = np.pad(band_notes, ((1, 1), (0, 0)))
+    neighbors = np.maximum(padded[:-2], padded[2:])
+    band_notes = np.maximum(0, band_notes - 0.55 * neighbors)
     notes = (band_notes / np.maximum(band_notes.sum(axis=0), 1e-8)
              + resolved / np.maximum(resolved.sum(axis=0), 1e-8))
     return notes.reshape(octaves, 12, -1), tonal_fraction * retained
@@ -164,8 +168,10 @@ def accompaniment_profiles(
     bass_weights = (1.0, 0.72, 0.16)
     bass_profile = normalize(np.einsum("o,opt->tp", bass_weights, low_end))
     # A guitar voicing can have a louder fifth than root. Use the lowest clearly sounding string.
-    register = instruments.reshape(72, -1)[14:38]
+    notes = instruments.reshape(72, -1)
+    register = notes[14:38]
     sounding = register > 0.19 * instruments.max(axis=(0, 1))
+    sounding &= (register >= notes[13:37]) & (register >= notes[15:39])
     lowest = np.argmax(sounding, axis=0) + 14
     low_register = normalize(np.einsum("o,opt->tp", bass_weights, instruments[:3]))
     instrument_low = (0.5 * np.eye(12)[lowest % 12] * sounding.any(axis=0)[:, None] + 0.5 * low_register)
@@ -188,8 +194,9 @@ def audio_fit(chroma: np.ndarray, bass: np.ndarray) -> np.ndarray:
              + 0.32 * bass[:, root] + 0.045 * (bass[:, root] + bass[:, color] + bass[:, fifth]))
     # Only reward an extension above the local noise floor, with independent evidence for the third.
     floor = np.median(chroma, axis=1, keepdims=True)
+    adjacent = np.maximum(chroma[:, (SEVENTHS - 1) % 12], chroma[:, (SEVENTHS + 1) % 12])
     seventh = chroma[:, SEVENTHS] - 0.33 * floor
-    score += IS_SEVENTH * (1.55 * seventh - 0.083 - 0.60 * np.maximum(0, 0.07 - chroma[:, color]))
+    score += IS_SEVENTH * (1.55 * seventh - 0.083 - 0.22 * adjacent - 0.60 * np.maximum(0, 0.07 - chroma[:, color]))
     third = np.maximum(chroma[:, (root + 3) % 12], chroma[:, (root + 4) % 12])
     score -= IS_SUSPENDED * (0.19 + 0.55 * third)
     # Extensions can distinguish voicings of the same root. Cap their influence on the root itself.
@@ -348,7 +355,21 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
             raise ChordError("这段音频缺少可辨认的伴奏音高。")
         return chord_chart(grid.measures, melody_chords(score), "melody")
 
-    winners = (audio_fit(upper, low) + prior).argmax(axis=1)
+    # Short windows of about 450 ms distinguish sustained chord tones from a
+    # passing note that happens to complete a different chord in the bar average.
+    smooth = ndimage.uniform_filter1d(density, 9, axis=0, mode="nearest")
+    local = smooth[:, 1:] / np.maximum(smooth[:, :1], 1e-9)
+    ranks = audio_fit(upper, low) + prior
+    for index in anchors:
+        left, right = times[index:index + 2]
+        first, last = frames[index:index + 2]
+        part = slice(first, last + 1)
+        durations = np.minimum(right, edges[first + 1:last + 2]) - np.maximum(left, edges[part])
+        local_ranks = audio_fit(local[part, :12], local[part, 12:])
+        votes = np.exp((local_ranks - local_ranks.max(axis=1, keepdims=True)) / 0.12)
+        votes /= votes.sum(axis=1, keepdims=True)
+        ranks[index] += 1.4 * ((durations * weight[part]) @ votes) / mass[index]
+    winners = ranks.argmax(axis=1)
     for index in np.flatnonzero(~supported):
         pos = np.searchsorted(anchors, index)
         nearest = min(anchors[max(0, pos - 1):pos + 1], key=lambda other: abs(other - index))
