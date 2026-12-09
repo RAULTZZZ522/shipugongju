@@ -22,7 +22,7 @@ import numpy as np
 import soundfile as sf
 
 from .analysis import ALGORITHM_VERSION, SongAnalysis
-from .chords import CHORD_ALGORITHM_VERSION, ChordError, chart_with_strums
+from .chords import CHORD_ALGORITHM_VERSION, ChordError, chart_with_strums, saved_bar_chart
 from .guitar import guitar_accompaniment
 from .history import HistoryError, PracticeHistory, SavedChordPractice
 from .pipeline import SAMPLE_RATE, TranscriptionError, decode_clip, transcribe
@@ -291,9 +291,10 @@ class Workbench:
             else:
                 chart = self.chord_chart(excerpt)
         except (ChordError, PracticeError) as error:
-            # The retained source is still playable when the new chart cannot be generated.
-            return {**practice.response(practice_id), "chords": saved.chords if saved.chords.get("measures") else None,
-                    "chord_error": str(error)}
+            if not saved.chords.get("measures"):
+                return {**practice.response(practice_id), "chords": None, "chord_error": str(error)}
+            frames = round((saved.end_s - saved.start_s) * SAMPLE_RATE)
+            chart = saved_bar_chart(saved.chords, frames)
         with self.lock:
             current = self.practices.get(practice_id)
             if current is practice:
@@ -341,13 +342,13 @@ class Workbench:
 
     def selection_guitar(self, practice_id: str, *, saved: bool) -> Path | None:
         if saved:
-            practice = self.get_chord_practice(practice_id)
-            chart = practice.saved.chords if practice else {}
+            response = self.chord_practice_response(practice_id)
+            chart = response.get("chords") if response else None
         else:
             with self.lock:
                 selection = self.selection_chords.get(practice_id)
                 chart = selection.chart if selection else {}
-        if not chart.get("strums"):
+        if not chart or not chart.get("strums"):
             return None
         spans = chart["strums"]
         digest = hashlib.sha256(json.dumps(spans).encode("ascii")).hexdigest()

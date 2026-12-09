@@ -1,4 +1,4 @@
-"""Choose one or two guitar accompaniment chords for each measure."""
+"""Choose one guitar accompaniment chord for each measure."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .stems import saved_excerpt_bounds
 
 
 CHORD_STEP = SAMPLE_RATE // 20
-CHORD_ALGORITHM_VERSION = "guitar-bars-v2"
+CHORD_ALGORITHM_VERSION = "guitar-bars-v3"
 RATE = SAMPLE_RATE // 2
 HOP = 512
 KINDS = ("", "m", "7", "m7", "maj7", "sus4", "sus2")
@@ -201,7 +201,6 @@ def audio_fit(chroma: np.ndarray, bass: np.ndarray) -> np.ndarray:
 
 class BarGrid(NamedTuple):
     measures: list[dict]
-    pulse_ticks: int
     time_at_tick: Callable[[int], float]
 
     @classmethod
@@ -214,26 +213,30 @@ class BarGrid(NamedTuple):
                 return anchored_time(tick, grid["beat_times_s"], grid["first_beat_tick"], pulse)
             return meter["downbeat_origin_s"] + tick * grid["seconds_per_tick"]
 
-        return cls(score["measures"], pulse, time_at_tick)
+        return cls(score["measures"], time_at_tick)
 
     @classmethod
     def from_rhythm(cls, rhythm: Rhythm, duration: float) -> BarGrid:
         first = floor(rhythm.tick_position(0) + 1e-6)
         last = max(first + 1, ceil(rhythm.tick_position(duration) - 1e-6))
-        return cls(measure_spans(rhythm, first, last, duration), rhythm.pulse_ticks, rhythm.time_at_tick)
+        return cls(measure_spans(rhythm, first, last, duration), rhythm.time_at_tick)
+
+
+def measure_chord(measure: dict) -> str:
+    """Read a bar label, retaining the longer chord when opening an old two-chord bar."""
+    chords = measure["chords"]
+    split = measure.get("chord_change_tick")
+    if len(chords) == 2 and split is not None and "start_tick" in measure and "end_tick" in measure:
+        start, end = measure["start_tick"], measure["end_tick"]
+        if start < split < end and split - start < end - split:
+            return chords[1]
+    return chords[0]
 
 
 def measure_strums(measure: dict, frame_at_tick: Callable[[int], int]) -> list[tuple[str, int, int]]:
-    """Map the chord labels of one (possibly partial) measure onto the playback clock."""
-    chords = measure["chords"]
+    """Use the same chord for the entire (possibly partial) measure."""
     left, right = (frame_at_tick(measure[key]) for key in ("start_tick", "end_tick"))
-    edges = [left, right]
-    if len(chords) == 2:
-        tick = measure.get("chord_change_tick")
-        split = frame_at_tick(tick) if tick is not None else left
-        edges.insert(1, split if left < split < right else (left + right) // 2)
-    return [(symbol, start, end) for symbol, start, end in zip(chords, edges[:-1], edges[1:], strict=True)
-            if end > start]
+    return [(measure_chord(measure), left, right)] if right > left else []
 
 
 def chart_with_strums(chart: dict, grid: BarGrid, frames: int) -> dict:
@@ -253,7 +256,33 @@ def chart_with_strums(chart: dict, grid: BarGrid, frames: int) -> dict:
     return {**chart, "strums": spans, "estimated_bar_timing": True}
 
 
-def melody_chords(score: dict) -> list[list[str]]:
+def saved_bar_chart(chart: dict, frames: int) -> dict:
+    """Recover one chord per bar from saved labels when the source cannot be analyzed."""
+    measures = chart["measures"]
+    old_spans = chart.get("strums") or []
+    labels = [symbol for bar in measures for symbol in bar["chords"]]
+    timed = bool(old_spans) and [span[0] for span in old_spans] == labels
+    symbols, strums = [], []
+    offset = 0
+    for index, bar in enumerate(measures):
+        if timed:
+            group = old_spans[offset:offset + len(bar["chords"])]
+            offset += len(group)
+            symbol = max(group, key=lambda span: span[2] - span[1])[0]
+            left, right = group[0][1], group[-1][2]
+        else:
+            symbol = measure_chord(bar)
+            left, right = (round(i * frames / len(measures)) for i in (index, index + 1))
+        symbols.append(symbol)
+        if right > left:
+            strums.append((symbol, left, right))
+    result = chord_chart(measures, symbols, chart.get("basis", "accompaniment"))
+    if not timed or chart.get("estimated_bar_timing"):
+        result["estimated_bar_timing"] = True
+    return {**result, "strums": strums}
+
+
+def melody_chords(score: dict) -> list[str]:
     """Supply a playable harmony when the entire excerpt lacks backing evidence."""
     key = score["key"]
     do = key["do_midi"] % 12
@@ -284,51 +313,8 @@ def melody_chords(score: dict) -> list[list[str]]:
             scores[IS_SUSPENDED | np.isin(KINDS_BY_CHORD, ("m7", "maj7"))] = -np.inf
             scores[previous] += 0.06
             previous = int(scores.argmax())
-        result.append([NAMES[previous]])
+        result.append(NAMES[previous])
     return result
-
-
-def choose_bar(
-    integrals: np.ndarray, times: np.ndarray, split_costs: np.ndarray, prior: np.ndarray,
-) -> tuple[list[str], int | None]:
-    # Compare the whole measure with the two sustained spans on either side of a musical subdivision.
-    total = integrals[-1] - integrals[0]
-    left = integrals[1:-1] - integrals[0]
-    spans = np.vstack((total, left, total - left))
-    mass = spans[:, 0]
-    profiles = spans[:, 1:] / np.maximum(mass[:, None], 1e-12)
-    upper, low = profiles[:, :12], profiles[:, 12:]
-    second = np.partition(upper, -2, axis=1)[:, -2]
-    concentration = (upper @ MASKS[~IS_SEVENTH].T).max(axis=1)
-    if (mass[0] <= max(1e-8, 0.14 * (times[-1] - times[0]))
-            or second[0] < 0.085 or concentration[0] < 0.35):
-        return [], None
-    ranks = audio_fit(upper, low) + prior
-    single = int(ranks[0].argmax())
-    count = len(left)
-    if not count:
-        return [NAMES[single]], None
-    left_ranks, right_ranks = ranks[1:1 + count], ranks[1 + count:]
-    first, last = left_ranks.argmax(axis=1), right_ranks.argmax(axis=1)
-    share = mass[1:1 + count] / mass[0]
-    # Charge for adding a chord. A passing bass tone alone cannot justify a split.
-    fixed = (share[:, None] * left_ranks + (1 - share[:, None]) * right_ranks).max(axis=1)
-    gain = share * left_ranks.max(axis=1) + (1 - share) * right_ranks.max(axis=1) - fixed
-    gain -= split_costs + 0.04 * (first // len(KINDS) == last // len(KINDS))
-    durations = np.r_[times[1:-1] - times[0], times[-1] - times[1:-1]]
-    supported = (mass[1:] >= 0.25 * durations) & (second[1:] >= 0.095) & (concentration[1:] >= 0.38)
-    contrast = np.abs(upper[1:1 + count] - upper[1 + count:]).sum(axis=1)
-    valid = supported[:count] & supported[count:] & (contrast >= 0.33) & (first != last)
-    split = int(np.argmax(np.where(valid, gain, -np.inf)))
-    if valid[split] and gain[split] > 0:
-        before, after = first[split], last[split]
-        # Once a change is established, place this pair where the audio changes.
-        # The strong on-beat preference used to decide *whether* to split can otherwise move an actual change early.
-        same_pair = valid & (first == before) & (last == after)
-        fit = share * left_ranks[:, before] + (1 - share) * right_ranks[:, after] - 0.1 * split_costs
-        boundary = int(np.argmax(np.where(same_pair, fit, -np.inf)))
-        return [NAMES[before], NAMES[after]], boundary
-    return [NAMES[single]], None
 
 
 def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, score: dict | None) -> dict:
@@ -344,59 +330,34 @@ def decode_measures(profiles: ChordProfiles, edges: np.ndarray, grid: BarGrid, s
     cumulative = np.vstack((np.zeros(density.shape[1]), np.cumsum(density * np.diff(edges)[:, None], axis=0)))
     average = cumulative[-1, 1:] / max(cumulative[-1, 0], 1e-12)
     prior = 0.045 * audio_fit(average[None, :12], average[None, 12:])[0]
-    bars = []
-    change_ticks = {}
-    pulse = grid.pulse_ticks
-    step = max(1, pulse // 4)
-    for index, bar in enumerate(grid.measures):
-        first, last = bar["start_tick"], bar["end_tick"]
-        splits = [tick for tick in range((first // step + 1) * step, last, step)
-                  if min(tick - first, last - tick) >= 0.60 * pulse]
-        times = np.clip([grid.time_at_tick(tick) for tick in (first, *splits, last)], edges[0], edges[-1])
-        if index == 0:
-            times[0] = edges[0]
-        if index == len(grid.measures) - 1:
-            times[-1] = edges[-1]
-        # Do not split on a pickup sliver created by rounding the score grid outwards.
-        inner = (times[1:-1] - times[0] >= 0.20) & (times[-1] - times[1:-1] >= 0.20)
-        times = times[np.r_[True, inner, True]]
-        split_ticks = np.array(splits, dtype=int)[inner]
-        costs = np.where(split_ticks % pulse == 0, 0.065,
-                         np.where(2 * split_ticks % pulse == 0, 0.095, 0.135))
-        frames = np.clip(np.searchsorted(edges, times, side="right") - 1, 0, len(density) - 1)
-        integrals = cumulative[frames] + density[frames] * (times - edges[frames])[:, None]
-        symbols, split = choose_bar(integrals, times, costs, prior)
-        bars.append(symbols)
-        if split is not None:
-            change_ticks[bar["number"]] = int(split_ticks[split])
-
-    anchors = np.flatnonzero([bool(chords) for chords in bars])
+    # Only the observed part of a pickup or trailing bar contributes to its chord.
+    boundaries = [edges[0], *(grid.time_at_tick(bar["start_tick"]) for bar in grid.measures[1:]), edges[-1]]
+    times = np.clip(boundaries, edges[0], edges[-1])
+    frames = np.clip(np.searchsorted(edges, times, side="right") - 1, 0, len(density) - 1)
+    integrals = cumulative[frames] + density[frames] * (times - edges[frames])[:, None]
+    totals = np.diff(integrals, axis=0)
+    mass = totals[:, 0]
+    pitches = totals[:, 1:] / np.maximum(mass[:, None], 1e-12)
+    upper, low = pitches[:, :12], pitches[:, 12:]
+    second = np.partition(upper, -2, axis=1)[:, -2]
+    concentration = (upper @ MASKS[~IS_SEVENTH].T).max(axis=1)
+    supported = ((mass > np.maximum(1e-8, 0.14 * np.diff(times))) & (second >= 0.085) & (concentration >= 0.35))
+    anchors = np.flatnonzero(supported)
     if not len(anchors):
         if score is None:
             raise ChordError("这段音频缺少可辨认的伴奏音高。")
         return chord_chart(grid.measures, melody_chords(score), "melody")
-    for index, chords in enumerate(bars):
-        if not chords:
-            pos = int(np.searchsorted(anchors, index))
-            previous = anchors[pos - 1] if pos else None
-            following = anchors[pos] if pos < len(anchors) else None
-            if previous is not None and (following is None or index - previous <= following - index):
-                bars[index] = [bars[previous][-1]]
-            else:
-                bars[index] = [bars[following][0]]
-    return chord_chart(grid.measures, bars, "accompaniment", change_ticks)
+
+    winners = (audio_fit(upper, low) + prior).argmax(axis=1)
+    for index in np.flatnonzero(~supported):
+        pos = np.searchsorted(anchors, index)
+        nearest = min(anchors[max(0, pos - 1):pos + 1], key=lambda other: abs(other - index))
+        winners[index] = winners[nearest]
+    return chord_chart(grid.measures, [NAMES[i] for i in winners], "accompaniment")
 
 
-def chord_chart(
-    measures: list[dict], chords: list[list[str]], basis: str, change_ticks: dict[int, int] | None = None,
-) -> dict:
-    entries = []
-    for bar, symbols in zip(measures, chords, strict=True):
-        number = bar["number"]
-        entry = {"number": number, "chords": symbols}
-        if change_ticks and number in change_ticks:
-            entry["chord_change_tick"] = change_ticks[number]
-        entries.append(entry)
+def chord_chart(measures: list[dict], symbols: list[str], basis: str) -> dict:
+    entries = [{"number": bar["number"], "chords": [symbol]} for bar, symbol in zip(measures, symbols, strict=True)]
     return {"algorithm_version": CHORD_ALGORITHM_VERSION, "basis": basis, "measures": entries}
 
 

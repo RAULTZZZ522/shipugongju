@@ -15,7 +15,7 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from .chords import CHORD_ALGORITHM_VERSION, measure_strums, score_harmony, with_harmony
+from .chords import CHORD_ALGORITHM_VERSION, chord_chart, measure_chord, measure_strums, score_harmony, with_harmony
 from .guitar import guitar_accompaniment, mix_with_piano
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
@@ -128,10 +128,10 @@ class ScorePractice:
             with self.lock:
                 self._check_available()
                 self.harmony_checked = True
-                if (self.initial_harmony == "guitar-bars-v1" and self.score.get("chord_basis") == "accompaniment"
-                        and chart["basis"] == "melody"):
-                    # Keep the actual backing if this session could only derive a melody-based fallback.
-                    return self.snapshot()
+                bars = self.score["measures"]
+                if (chart["basis"] == "melody" and self.score.get("chord_basis") == "accompaniment"
+                        and all(bar.get("chords") for bar in bars)):
+                    chart = chord_chart(bars, [measure_chord(bar) for bar in bars], "accompaniment")
                 self.score = with_harmony(self.score, chart)
                 self.chords_dirty = True
                 self._save()
@@ -332,7 +332,7 @@ class ScorePractice:
         return wav_stream(self.piano_clip(version, mode, first, last))
 
     def measure_audio(self, number: int, version: int) -> BytesIO:
-        score = self.view().score
+        score = self.score_with_chords().score
         measure = next((bar for bar in score["measures"] if bar["number"] == number), None)
         if not measure or not measure.get("chords"):
             raise PracticeError("找不到这个小节的伴奏，请重新打开谱面。")

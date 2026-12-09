@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 from imageio_ffmpeg import get_ffmpeg_exe
 
+from .chords import measure_chord
+
 
 def clock(seconds: float) -> str:
     minutes, centiseconds = divmod(round(seconds * 100), 6000)
@@ -105,24 +107,21 @@ def measure_heading(measure: dict, *, audition: bool = False, mix_url: str | Non
     label = f'第 {measure["number"]} 小节'
     if measure.get("partial_start") or measure.get("partial_end"):
         label += " · 片段小节"
-    names = []
-    for symbol in measure["chords"]:
-        name = escape(symbol)
-        if audition:
-            title = f'试听第 {measure["number"]} 小节的 {name} 和弦'
-            name = (
-                f'<button class="chord-preview" type="button" aria-pressed="false" aria-label="{title}" '
-                f'data-chord-audio="/media/chord.wav?symbol={quote(symbol)}">{name}</button>'
-            )
-        names.append(name)
-    symbols = '<span class="chord-change"> → </span>'.join(names)
+    symbol = measure_chord(measure)
+    name = escape(symbol)
+    if audition:
+        title = f'试听第 {measure["number"]} 小节的 {name} 和弦'
+        name = (
+            f'<button class="chord-preview" type="button" aria-pressed="false" aria-label="{title}" '
+            f'data-chord-audio="/media/chord.wav?symbol={quote(symbol)}">{name}</button>'
+        )
     if mix_url:
         title = f'合听第 {measure["number"]} 小节的旋律和和弦'
-        symbols += (
+        name += (
             f'<button class="chord-preview chord-mix" type="button" aria-pressed="false" aria-label="{title}" '
             f'data-chord-audio="{escape(mix_url)}">合听</button>'
         )
-    return f'<div class="bar-label">{label}</div><div class="bar-chords">{symbols}</div>'
+    return f'<div class="bar-label">{label}</div><div class="bar-chords">{name}</div>'
 
 
 def render_measure(
