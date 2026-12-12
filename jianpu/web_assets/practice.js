@@ -5,6 +5,7 @@ const EDIT_MESSAGES = { raise: "已升高。", lower: "已降低。", undo: "已
   "lyric-prev": "歌词已前移一个音。", "lyric-next": "歌词已后移一个音。" };
 
 export function algorithmLabel(algorithm) {
+  if (algorithm === "accuracy-v4") return "准确性优化版 v4";
   if (algorithm === "accuracy-v3") return "准确性优化版 v3";
   return algorithm === "accuracy-v2" ? "准确性优化版 v2" : "阶段 6";
 }

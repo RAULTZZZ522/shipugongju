@@ -87,6 +87,29 @@ def guitar_accompaniment(spans: list, *, offset: int = 0) -> np.ndarray:
     return audio
 
 
+def backing_drum_level(drums: np.ndarray) -> np.ndarray:
+    frames = len(drums)
+    if not frames:
+        return drums
+    # Keep quiet passages quiet and leave headroom alongside the guitar (peak 0.44).
+    peak = float(np.max(np.abs(drums)))
+    percussion = drums * min(0.65, 0.52 / max(peak, 1e-6))
+    fade = min(round(0.005 * SAMPLE_RATE), frames // 2)
+    if fade:
+        ramp = np.linspace(0, 1, fade, dtype=np.float32)[:, None]
+        percussion[:fade] *= ramp
+        percussion[-fade:] *= ramp[::-1]
+    return percussion
+
+
+def mix_with_drums(guitar: np.ndarray, drums: np.ndarray) -> np.ndarray:
+    """Center the guitar over the excerpt's stereo drums. Let its final strum ring alone."""
+    mix = np.repeat(guitar[:, None], 2, axis=1)
+    frames = min(len(guitar), len(drums))
+    mix[:frames] += backing_drum_level(drums[:frames])
+    return mix
+
+
 def mix_with_piano(piano: np.ndarray, guitar: np.ndarray) -> np.ndarray:
     mix = np.zeros(max(len(piano), len(guitar)), dtype=np.float32)
     mix[:len(piano)] = 0.70 * piano

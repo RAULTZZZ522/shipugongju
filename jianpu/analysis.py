@@ -7,6 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
+from typing import Literal
 
 import numpy as np
 import soundfile as sf
@@ -16,16 +17,18 @@ from .chords import (
     BarGrid, CHORD_STEP, ChordError, ChordProfiles, accompaniment_profiles, chart_with_strums, chord_edges, decode_measures,
 )
 from .melody import Note
+from .drums import LEVEL_HOP, drum_plan, window_levels
 from .stems import StemCache, Stems
 
 
-ALGORITHM_VERSION = "accuracy-v3"
+ALGORITHM_VERSION = "accuracy-v4"
 LEGACY_VERSION = "stage6"
 WINDOW_FRAMES = 32 * pipeline.SAMPLE_RATE
 CONTEXT_FRAMES = 4 * pipeline.SAMPLE_RATE
 SEAM_SEARCH_FRAMES = round(0.45 * pipeline.SAMPLE_RATE)
 FADE_FRAMES = round(0.020 * pipeline.SAMPLE_RATE)
 LOGGER = logging.getLogger(__name__)
+SeparatedTrack = Literal["vocals", "accompaniment", "drums"]
 
 
 @dataclass
@@ -52,7 +55,7 @@ class SongAnalysis:
         self.frames = frames
         self.windows: OrderedDict[int, Window] = OrderedDict()
         self.stem_cache = stem_cache if stem_cache is not None else StemCache()
-        self.chord_profiles: OrderedDict[int, ChordProfiles] = OrderedDict()
+        self.chord_profiles: OrderedDict[int, tuple[ChordProfiles, np.ndarray]] = OrderedDict()
         self.seams: dict[int, int] = {}
         self.rhythm = None
 
@@ -79,26 +82,31 @@ class SongAnalysis:
         first_index = first // WINDOW_FRAMES
         last_index = (last - 1) // WINDOW_FRAMES
         batches = []
+        levels = []
         feature_seconds = 0.0
         computed = 0
         try:
             for index in range(first_index, last_index + 1):
-                profiles = self.chord_profiles.get(index)
-                if profiles is None:
+                cached = self.chord_profiles.get(index)
+                if cached is None:
                     stems = self.window_stems(index)
                     left, _ = self.window_bounds(index)
                     owned_start = index * WINDOW_FRAMES - left
                     owned_end = min(self.frames, (index + 1) * WINDOW_FRAMES) - left
                     step = perf_counter()
                     profiles = accompaniment_profiles(*stems, owned_start, owned_end)
+                    envelope = window_levels(stems)
                     feature_seconds += perf_counter() - step
                     computed += 1
-                    self.chord_profiles[index] = profiles
+                    self.chord_profiles[index] = profiles, envelope
                     if len(self.chord_profiles) > 32:
                         self.chord_profiles.popitem(last=False)
                 else:
+                    profiles, envelope = cached
                     self.chord_profiles.move_to_end(index)
                 batches.append(profiles)
+                if score is None:
+                    levels.append(envelope)
             offset = first_index * WINDOW_FRAMES
             start = (first - offset) // CHORD_STEP
             stop = (last - offset + CHORD_STEP - 1) // CHORD_STEP
@@ -110,7 +118,10 @@ class SongAnalysis:
             else:
                 grid = BarGrid.from_score(score)
             chart = decode_measures(profiles, edges, grid, score)
-            return chart_with_strums(chart, grid, last - first) if score is None else chart
+            if score is None:
+                chart = chart_with_strums(chart, grid, last - first)
+                chart["drum_plan"] = self.selection_drum_plan(first, last, chart["strums"], levels)
+            return chart
         except ChordError:
             raise
         except Exception as error:
@@ -121,15 +132,37 @@ class SongAnalysis:
         rhythm = self.beat_map().selection(first / pipeline.SAMPLE_RATE, last / pipeline.SAMPLE_RATE)
         return BarGrid.from_rhythm(rhythm, (last - first) / pipeline.SAMPLE_RATE)
 
-    def separated_clip(self, first: int, last: int, *, vocals: bool) -> np.ndarray:
+    def selection_drum_plan(self, first: int, last: int, strums: list, levels: list | None = None) -> dict:
+        start, end = first // WINDOW_FRAMES, (last - 1) // WINDOW_FRAMES
+        parts = []
+        for index in range(start, end + 1):
+            left, _ = self.window_bounds(index)
+            if levels is None:
+                cached = self.chord_profiles.get(index)
+                if cached is None:
+                    stems = self.window_stems(index)
+                    envelope = window_levels(stems)
+                else:
+                    envelope = cached[1]
+            else:
+                envelope = levels[index - start]
+            # Keep outer context to distinguish a drum break from a drumless recording.
+            a = 0 if index == start else (index * WINDOW_FRAMES - left) // LEVEL_HOP
+            b = None if index == end else ((index + 1) * WINDOW_FRAMES - left) // LEVEL_HOP
+            parts.append(envelope[a:b])
+        return drum_plan(np.concatenate(parts), self.window_bounds(start)[0], first, last, self.beat_map(), strums)
+
+    def separated_clip(self, first: int, last: int, *, source: SeparatedTrack) -> np.ndarray:
         """Read one track from the fixed source windows and blend across window edges."""
         audio = np.empty((last - first, 2), dtype=np.float32)
         previous = None
 
         def track(stems: Stems, start: int, end: int) -> np.ndarray:
             section = slice(start, end)
-            if vocals:
+            if source == "vocals":
                 return stems.vocals[section]
+            if source == "drums":
+                return stems.drums[section]
             return stems.bass[section] + stems.other[section] + stems.drums[section]
 
         for index in range(first // WINDOW_FRAMES, (last - 1) // WINDOW_FRAMES + 1):
@@ -172,8 +205,9 @@ class SongAnalysis:
         peak = max(1.0, float(np.max(np.abs(vocals))))
         if peak > 1.0:
             vocals = vocals / peak
+        mono = pipeline.pitch_signal(vocals)
         try:
-            sf.write(path, vocals, rate, subtype="PCM_16")
+            sf.write(path, mono, rate, subtype="PCM_16")
             events = pipeline.predict_candidates(path, short_notes=True)
         except Exception as error:
             raise pipeline.TranscriptionError(f"旋律识别失败（Basic Pitch ONNX）。{error}") from error
@@ -182,7 +216,7 @@ class SongAnalysis:
         from .pitch_tracking import refine_melody
 
         try:
-            notes, review = refine_melody(events, vocals, (last - first) / rate, mix)
+            notes, review = refine_melody(events, mono, (last - first) / rate, mix)
         except Exception as error:
             raise pipeline.TranscriptionError(f"人声音高校验失败（pYIN）。{error}") from error
         offset = first / rate

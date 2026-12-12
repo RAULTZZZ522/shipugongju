@@ -1,3 +1,4 @@
+import { DrumPlayer } from "./drum-player.js";
 import { ChordPreview } from "./chord-preview.js";
 import { algorithmLabel, ScorePractice } from "./practice.js";
 
@@ -6,7 +7,6 @@ const track = byId("source-audio");
 const timeline = byId("timeline");
 const waveform = byId("waveform");
 const selectionChordAudio = byId("selection-chord-audio");
-const selectionGuitar = byId("selection-guitar");
 const saveSelectionButton = byId("save-selection-chords");
 const inputs = { start: byId("start-time"), end: byId("end-time") };
 const handles = { start: byId("start-handle"), end: byId("end-handle") };
@@ -35,7 +35,7 @@ let deletingHistoryId = null;
 const chordPreview = new ChordPreview(document.querySelector("main"), () => {
   track.pause();
   selectionChordAudio.pause();
-  selectionGuitar.pause();
+  backing.pause();
   practice.pauseAll();
 });
 
@@ -48,9 +48,24 @@ const practice = new ScorePractice({
     chordPreview.stop();
     track.pause();
     selectionChordAudio.pause();
-    selectionGuitar.pause();
+    backing.pause();
   },
 });
+
+const backing = new DrumPlayer(() => {
+  chordPreview.stop();
+  track.pause();
+  selectionChordAudio.pause();
+  practice.pauseAll();
+}, () => {
+  const result = selectionChordResult;
+  if (!result) return;
+  result.dirty = result.savedSettings !== JSON.stringify(backing.settings);
+  if (result.saved && !result.saving) {
+    selectionChordStatus(result.dirty ? "配鼓已调整，点「保存配鼓」可在下次练习时继续使用。" : "");
+  }
+  setControls();
+}, clock);
 
 function clock(seconds) {
   const value = Math.max(0, Math.round(seconds * 100));
@@ -88,9 +103,10 @@ function setControls() {
   byId("generate").disabled = !selection || submitting;
   byId("preview-selection").disabled = !selection;
   byId("identify-selection-chords").disabled = !selection || Boolean(selectionChordRequest || selectionChordResult?.saving);
-  saveSelectionButton.hidden = !selectionChordResult || selectionChordResult.saved;
-  saveSelectionButton.disabled = Boolean(selectionChordResult?.saving);
-  saveSelectionButton.textContent = selectionChordResult?.saving ? "正在保存…" : "保存这段";
+  const result = selectionChordResult;
+  saveSelectionButton.hidden = !result || (result.saved && !result.dirty && !result.saving);
+  saveSelectionButton.disabled = Boolean(result?.saving);
+  saveSelectionButton.textContent = result?.saving ? "正在保存…" : result?.saved ? "保存配鼓" : "保存这段";
 }
 
 function selectionChordStatus(message, state = "") {
@@ -104,17 +120,16 @@ function clearSelectionChords() {
   selectionChordRequest?.abort();
   selectionChordRequest = null;
   selectionChordResult = null;
+  backing.clear();
   byId("selection-chords").hidden = true;
   byId("selection-chord-list").replaceChildren();
   byId("selection-chord-source").hidden = true;
   selectionChordAudio.hidden = true;
   byId("selection-guitar-player").hidden = true;
-  for (const player of [selectionChordAudio, selectionGuitar]) {
-    if (player.hasAttribute("src")) {
-      player.pause();
-      player.removeAttribute("src");
-      player.load();
-    }
+  if (selectionChordAudio.hasAttribute("src")) {
+    selectionChordAudio.pause();
+    selectionChordAudio.removeAttribute("src");
+    selectionChordAudio.load();
   }
   selectionChordStatus("");
 }
@@ -122,7 +137,11 @@ function clearSelectionChords() {
 function renderSelectionChords(result) {
   byId("selection-chord-list").innerHTML = result.measures_html;
   byId("selection-guitar-player").hidden = !result.guitar_url;
-  if (result.guitar_url) selectionGuitar.src = result.guitar_url;
+  if (result.guitar_url) {
+    backing.load(result);
+    selectionChordResult.savedSettings = JSON.stringify(backing.settings);
+  }
+  setControls();
   byId("selection-chords").hidden = false;
   const timingHint = result.chords?.estimated_bar_timing ? "这条旧记录缺少小节拍点，伴奏按等长小节播放。" : "";
   selectionChordStatus(result.chord_error || timingHint, result.chord_error ? "failed" : "");
@@ -156,17 +175,22 @@ async function identifySelectionChords() {
 
 async function saveSelectionChords() {
   const result = selectionChordResult;
-  if (!result || result.saved || result.saving) return;
+  if (!result || (result.saved && !result.dirty) || result.saving) return;
+  const body = JSON.stringify(backing.settings);
+  const updating = result.saved;
   result.saving = true;
   setControls();
-  selectionChordStatus("正在保存这段…", "loading");
+  selectionChordStatus("正在保存…", "loading");
   try {
-    await request("/api/selection/chords/" + result.id, { method: "POST" });
+    const url = "/api/selection/chords/" + result.id + (updating ? "/drum-settings" : "");
+    await request(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
     if (selectionChordResult === result) {
       result.saved = true;
-      selectionChordStatus("已保存到练习历史。", "ready");
+      result.savedSettings = body;
+      result.dirty = JSON.stringify(backing.settings) !== body;
+      selectionChordStatus(result.dirty ? "有新的配鼓调整待保存。" : "已保存到练习历史。", "ready");
     }
-    refreshHistory();
+    if (!updating) refreshHistory();
   } catch (error) {
     if (selectionChordResult === result) selectionChordStatus(error.message, "failed");
   } finally {
@@ -650,7 +674,7 @@ track.addEventListener("play", () => {
   if (track.paused) return;
   chordPreview.stop();
   selectionChordAudio.pause();
-  selectionGuitar.pause();
+  backing.pause();
   practice.pauseAll();
   setPlaying(true);
   playFrame = requestAnimationFrame(tickPlayback);
@@ -670,14 +694,12 @@ track.addEventListener("ended", () => {
 track.addEventListener("error", () => {
   if (song) trackMessage("原音无法播放，请重新导入歌曲。", true);
 });
-for (const [player, other] of [[selectionChordAudio, selectionGuitar], [selectionGuitar, selectionChordAudio]]) {
-  player.addEventListener("play", () => {
-    if (player.paused) return;
-    chordPreview.stop();
-    other.pause();
-    track.pause();
-    practice.pauseAll();
-  });
-}
+selectionChordAudio.addEventListener("play", () => {
+  if (selectionChordAudio.paused) return;
+  chordPreview.stop();
+  backing.pause();
+  track.pause();
+  practice.pauseAll();
+});
 byId("selection-form").addEventListener("submit", submitSelection);
 byId("identify-selection-chords").addEventListener("click", identifySelectionChords);

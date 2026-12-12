@@ -259,7 +259,8 @@ def build_score(
             "这段的拍点依据较少，简谱时值暂估。" if modern else "拍点的规律不够明显，试听速度为暂估。"
         )})
     if rhythm.meter_uncertain:
-        general_review.append({"code": "meter_uncertain", "message": "重拍位置不够明显，暂按 4/4 划分小节。"})
+        general_review.append({"code": "meter_uncertain", "message":
+                               f"重拍位置不够明显，暂按 {rhythm.numerator}/{rhythm.denominator} 划分小节。"})
     if not pitched:
         raise ValueError("没有可排成简谱的主唱音符。请换一段歌声更清楚的片段。")
 

@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS practice_chords (
     chords_json TEXT NOT NULL
 )
 """
+DRUM_SETTINGS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS practice_drum_settings (
+    practice_id TEXT PRIMARY KEY REFERENCES practice_chords(practice_id) ON DELETE CASCADE,
+    settings_json TEXT NOT NULL
+)
+"""
 
 
 class HistoryError(RuntimeError):
@@ -76,6 +82,7 @@ class PracticeHistory:
                 db.execute(SCHEMA)
                 db.execute(LYRICS_SCHEMA)
                 db.execute(CHORDS_SCHEMA)
+                db.execute(DRUM_SETTINGS_SCHEMA)
                 yield db
         except (OSError, sqlite3.Error) as error:
             raise HistoryError("本机练习记录暂时无法读写。") from error
@@ -162,7 +169,8 @@ class PracticeHistory:
                     ON CONFLICT(practice_id) DO UPDATE SET lyrics_json = excluded.lyrics_json
                 """, (practice_id, json.dumps(practice.lyrics, ensure_ascii=False)))
 
-    def save_chord_practice(self, practice_id: str, practice: SavedChordPractice, original: Path) -> None:
+    def save_chord_practice(self, practice_id: str, practice: SavedChordPractice, original: Path,
+                            drum_settings: dict | None = None) -> None:
         # JSON null represents a practice without a score in the existing NOT NULL column.
         updated_at = time_ns()
         state = ("null", "[]", 0, updated_at)
@@ -175,6 +183,25 @@ class PracticeHistory:
                 if not cursor.rowcount:
                     raise HistoryConflict("这段伴奏和弦无法保存，请重新选择片段。")
             self._write_chords(db, practice_id, practice.chords)
+            if drum_settings is not None:
+                self._write_drum_settings(db, practice_id, drum_settings)
+
+    @staticmethod
+    def _write_drum_settings(db, practice_id, settings):
+        return db.execute("""INSERT INTO practice_drum_settings (practice_id, settings_json)
+            SELECT practice_id, ? FROM practice_chords WHERE practice_id = ?
+            ON CONFLICT(practice_id) DO UPDATE SET settings_json = excluded.settings_json""",
+            (json.dumps(settings), practice_id))
+
+    def save_drum_settings(self, practice_id: str, settings: dict) -> bool:
+        with self.connection() as db:
+            return bool(self._write_drum_settings(db, practice_id, settings).rowcount)
+
+    def drum_settings(self, practice_id: str) -> dict | None:
+        with self.connection() as db:
+            row = db.execute("SELECT settings_json FROM practice_drum_settings WHERE practice_id = ?",
+                             (practice_id,)).fetchone()
+            return json.loads(row[0]) if row else None
 
     def update_chord_chart(self, practice_id: str, chart: dict) -> bool:
         """Upgrade only the derived harmony. A concurrent deletion must win."""

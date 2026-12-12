@@ -105,17 +105,46 @@ def separate_vocals(mix: np.ndarray) -> np.ndarray:
     return vocals
 
 
+def pitch_signal(stereo: np.ndarray) -> np.ndarray:
+    """Keep vocals audible when the stereo channels cancel for part of a song."""
+    import numpy as np
+
+    if stereo.ndim == 1:
+        return stereo
+    if stereo.shape[1] == 1:
+        return stereo[:, 0]
+    mono = stereo.mean(axis=1)
+    block = SAMPLE_RATE // 25
+    starts = np.arange(0, len(stereo), block)
+    energy = np.add.reduceat(stereo ** 2, starts, axis=0)
+    combined = np.add.reduceat(mono ** 2, starts)
+    lost = combined < 0.12 * energy.max(axis=1)
+    if not lost.any():
+        return mono
+    # Hold one channel across the affected blocks to avoid polarity flips.
+    side = int(energy[lost].sum(axis=0).argmax())
+    amount = np.interp(np.arange(len(mono)), starts + block / 2, lost).astype(mono.dtype)
+    return mono + amount * (stereo[:, side] - mono)
+
+
 def pitch_model_path() -> Path:
     from basic_pitch import FilenameSuffix, build_icassp_2022_model_path
 
     return build_icassp_2022_model_path(FilenameSuffix.onnx)
 
 
+@lru_cache(maxsize=1)
+def load_pitch_model():
+    from basic_pitch.inference import Model
+
+    return Model(pitch_model_path())
+
+
 def predict_candidates(vocals: Path, *, short_notes: bool = False):
     from basic_pitch.inference import predict
 
     options = {"minimum_note_length": 70} if short_notes else {}
-    _, _, events = predict(vocals, pitch_model_path(), minimum_frequency=65, maximum_frequency=1300, **options)
+    _, _, events = predict(vocals, load_pitch_model(), minimum_frequency=65, maximum_frequency=1300, **options)
     return events
 
 

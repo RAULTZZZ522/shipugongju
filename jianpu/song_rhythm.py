@@ -168,6 +168,49 @@ def beat_evidence(beats: np.ndarray, onset: np.ndarray, low: np.ndarray, bass: n
     return float(quality), supported, accents
 
 
+def meter_evidence(supported: np.ndarray, accents: np.ndarray):
+    # The tracker extrapolates across silence and often adds a beat at the
+    # file boundary. Keep the beat indices, but don't count guesses as accents.
+    indices = np.flatnonzero(supported)
+    group, offset, fit, reliable = fit_meter(indices, accents[indices])
+    if group == 3 and len(indices) >= 24 and fit >= 0.35 and not reliable:
+        # A waltz may have soft verses. Check that the accent keeps the
+        # same phase through both halves, even across missing beats.
+        halves = np.array_split(indices, 2)
+        reliable = all(fit_meter(part, accents[part])[:2] == (3, offset) for part in halves)
+    return group, offset, fit, reliable and len(indices) >= max(10, 0.60 * len(accents))
+
+
+def compound_pulse(beats: np.ndarray, supported: np.ndarray, onset: np.ndarray) -> bool:
+    valid = supported[:-1] & supported[1:]
+    if valid.sum() < 5:
+        return False
+    starts = beats[:-1][valid]
+    periods = np.diff(beats)[valid]
+    peaks = ndimage.maximum_filter1d(onset, size=3)
+
+    def level(fraction):
+        return peaks[starts + np.rint(periods * fraction).astype(int)]
+
+    thirds = np.minimum(level(1 / 3), level(2 / 3))
+    return bool(np.mean(thirds > np.maximum(0.10 * level(0), 1.45 * level(0.5))) >= 0.55)
+
+
+def stabilize_beats(beats: np.ndarray) -> np.ndarray:
+    """Suppress a single early/late transient without straightening tempo changes."""
+    result = beats.astype(float)
+    if len(beats) < 5:
+        return result
+    centers = beats[2:-2]
+    near = (beats[1:-3] + beats[3:-1]) * 0.5
+    far = (beats[:-4] + beats[4:]) * 0.5
+    # Interpolate only when both surrounding pairs agree about local time.
+    consistent = np.abs(near - far) * FRAME_S < 0.032
+    shift = np.clip(0.65 * ((near + far) * 0.5 - centers), -0.035 / FRAME_S, 0.035 / FRAME_S)
+    result[2:-2] += np.where(consistent, shift, 0)
+    return result if np.all(np.diff(result) > 0) else beats.astype(float)
+
+
 def track_song_beats(path, frames: int, sample_rate: int) -> SongBeats:
     import librosa
 
@@ -181,26 +224,32 @@ def track_song_beats(path, frames: int, sample_rate: int) -> SongBeats:
         if len(beats) < 4:
             continue
         quality, supported, accents = beat_evidence(beats, onset, low, bass, option)
-        ranked.append((quality, beats, supported, accents, option))
+        if np.any(np.diff(beats) <= 0):
+            continue
+        meter = meter_evidence(supported, accents)
+        # In a close tie, prefer the dominant periodicity to a subdivision
+        # whose weak offbeats happen to land on detectable transients.
+        if option == options[0]:
+            quality += 0.04 * regularity
+        # Prefer a pulse with a repeatable accent pattern in half/double-time ties.
+        if meter[-1]:
+            quality += 0.07 * meter[2]
+        ranked.append((quality, beats, supported, accents, option, meter))
     if not ranked:
         return SongBeats((0.0, 0.5), (False, False), 0.5, 4, 0, 0.0, 0.0, True)
 
-    _, beats, supported, accents, chosen = max(ranked, key=lambda trial: trial[0])
-    span = min(4, len(beats) - 1)
-    period = float(np.median((beats[span:] - beats[:-span]) / span)) * FRAME_S
-    group, offset, meter_confidence, meter_reliable = fit_meter(np.arange(len(beats)), accents)
+    _, beats, supported, accents, chosen, meter = max(ranked, key=lambda trial: trial[0])
+    group, offset, meter_confidence, meter_reliable = meter
     confidence = float(0.65 * regularity + 0.35 * supported.mean())
-    if not meter_reliable or confidence < 0.28 or len(beats) < 12:
+    if not meter_reliable or confidence < 0.28:
         group = 4
         pattern = np.asarray(ACCENT_PATTERNS[4])
-        offset = max(range(4), key=lambda phase: np.dot(accents, pattern[(np.arange(len(beats)) - phase) % 4]))
+        offset = max(range(4), key=lambda phase: np.dot(accents * supported, pattern[(np.arange(len(beats)) - phase) % 4]))
         meter_reliable = False
-    compound = False
-    if meter_reliable and group == 2:
-        one_third = np.round(beats[:-1] + np.diff(beats) / 3).astype(int)
-        two_thirds = np.round(beats[:-1] + np.diff(beats) * 2 / 3).astype(int)
-        half = (beats[:-1] + beats[1:]) // 2
-        compound = bool(min(onset[one_third].mean(), onset[two_thirds].mean()) > 1.35 * onset[half].mean())
+    compound = meter_reliable and group == 2 and compound_pulse(beats, supported, onset)
+    beats = stabilize_beats(beats)
+    span = min(4, len(beats) - 1)
+    period = float(np.median((beats[span:] - beats[:-span]) / span)) * FRAME_S
     return SongBeats(tuple(round(float(frame * FRAME_S), 6) for frame in beats), tuple(bool(x) for x in supported),
                      period, group, offset, confidence, meter_confidence, not meter_reliable,
                      (chosen, *[option for option in options if option != chosen]), compound)

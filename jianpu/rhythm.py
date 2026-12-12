@@ -149,13 +149,15 @@ def fit_meter(beats: np.ndarray, accents: np.ndarray) -> tuple[int, int, float, 
     norm = np.linalg.norm(centered)
     candidates = []
     for count, pattern in ACCENT_PATTERNS.items():
-        if len(beats) < count * 2:
+        if len(beats) < count * 2 or np.count_nonzero(np.bincount(beats % count)) < count:
             continue
         for offset in range(count):
             template = np.asarray(pattern)[(beats - offset) % count]
             template = template - template.mean()
             similarity = float(np.dot(centered, template) / (norm * np.linalg.norm(template)))
             candidates.append((similarity, count, offset))
+    if not candidates:
+        return 4, 0, 0.0, False
     agreement, count, offset = max(candidates)
     alternative = max((item[0] for item in candidates if item[1] != count), default=0.0)
     relative_range = float(np.ptp(accents) / accents.max())

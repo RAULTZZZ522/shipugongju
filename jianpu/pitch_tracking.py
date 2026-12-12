@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 
 import numpy as np
 from scipy import ndimage, signal
 
 from .melody import Note
+from .notation import MAJOR_SCALE, estimate_key
+from .pipeline import pitch_signal
 
 
 PITCH_RATE = 22050
@@ -18,11 +21,7 @@ FRAME_S = HOP / PITCH_RATE
 def vocal_track(vocals: np.ndarray):
     import librosa
 
-    voice = vocals.mean(axis=1)
-    channel_power = np.mean(vocals ** 2, axis=0)
-    if np.mean(voice ** 2) < 0.12 * channel_power.max():
-        voice = vocals[:, channel_power.argmax()]
-    voice = signal.resample_poly(voice, 1, 2)
+    voice = signal.resample_poly(pitch_signal(vocals), 1, 2)
     frequency, voiced, probability = librosa.pyin(
         voice, fmin=65, fmax=1300, sr=PITCH_RATE, frame_length=1536, hop_length=HOP,
         n_thresholds=40, resolution=0.2,
@@ -59,29 +58,43 @@ def split_repeated_note(start: int, end: int, pitch: int, events: list[Note],
     # Both a repeated pitch candidate and a brief loss of voicing can indicate
     # a new syllable. Require a dip and a fresh attack in the vocal envelope.
     valleys = []
+    interruptions = []
+    # A consonant can keep the signal well above silence for most of the
+    # interruption. Compare the dip with voiced frames on *both* sides.
+    weak = voicing[start:end] < 0.20
+    edges = np.flatnonzero(np.diff(np.r_[False, weak, False]))
+    for left, right in edges.reshape(-1, 2):
+        if not (3 <= right - left <= 15 and left >= 5 and right <= end - start - 5):
+            continue
+        a, b = start + left, start + right
+        if min(voicing[a - 5:a].max(), voicing[b:b + 5].max()) < 0.55:
+            continue
+        level = min(rms[max(start, a - 8):a].max(), rms[b:min(end, b + 8)].max())
+        if np.count_nonzero(rms[a:b] < 0.58 * level) < 2:
+            continue
+        # Keep the consonant with its new syllable, excluding actual silence.
+        quiet = np.flatnonzero(rms[a:b] < 0.12 * level)
+        at = a + int(quiet[-1]) + 1 if len(quiet) else a
+        interruptions.append((a, b))
+        valleys.append(at)
+
     matching = [note for note in events if note.midi == pitch]
     for previous, current in zip(matching, matching[1:]):
         at = round(current.start_s / FRAME_S)
         if not start < at < end or not -0.045 <= current.start_s - previous.end_s <= 0.12:
             continue
         left, right = max(start, at - 7), min(end, at + 3)
-        valleys.append(left + int(np.argmin(rms[left:right])))
-    weak = voicing[start:end] < 0.20
-    edges = np.flatnonzero(np.diff(np.r_[False, weak, False]))
-    for left, right in edges.reshape(-1, 2):
-        if 3 <= right - left <= 10 and left >= 5 and right <= end - start - 5:
-            gap_start, gap_end = start + left, start + right
-            if min(voicing[gap_start - 5:gap_start].max(), voicing[gap_end:gap_end + 5].max()) >= 0.60:
-                valleys.append(gap_start + int(np.argmin(rms[gap_start:gap_end])))
-
-    cuts = [start]
-    for at in sorted(set(valleys)):
-        if at - cuts[-1] < 6 or end - at < 6:
+        at = left + int(np.argmin(rms[left:right]))
+        if at - start < 6 or end - at < 6 or any(a - 3 <= at <= b + 3 for a, b in interruptions):
             continue
-        before = rms[max(cuts[-1], at - 8):at - 1]
+        before = rms[max(start, at - 8):at - 1]
         after = rms[at + 2:min(end, at + 10)]
         threshold = 0.50 * min(before.max(), after.max())
         if np.count_nonzero(rms[at - 1:at + 2] < threshold) >= 2:
+            valleys.append(at)
+    cuts = [start]
+    for at in sorted(set(valleys)):
+        if at - cuts[-1] >= 6 and end - at >= 6:
             cuts.append(at)
     return cuts + [end]
 
@@ -99,18 +112,105 @@ def original_silence(audio: np.ndarray) -> np.ndarray:
 def vocal_onset(note: Note, previous_end: int, rms, midi, probability, silence, floor: float) -> float:
     """A consonant can precede the stable pitch that identifies a sung note."""
     first = round(note.start_s / FRAME_S + 0.5)
-    left = max(previous_end, first - 12, 0)
-    if note.uncertain or note.end_s - note.start_s < 0.16 or first - left < 3:
+    left = max(previous_end, first - 20, 0)
+    if note.uncertain or note.end_s - note.start_s < 0.09 or first - left < 2:
         return note.start_s
     head_level = np.percentile(rms[first:first + 7], 70)
-    quiet = silence[left:first] | (rms[left:first] < max(0.7 * floor, 0.20 * head_level))
-    pauses = np.flatnonzero(quiet)
-    if not len(pauses):
+    quiet = silence[left:first] | (rms[left:first] < max(0.75 * floor, 0.095 * head_level))
+    other = (probability[left:first] > 0.50) & (np.abs(midi[left:first] - note.midi) > 1.5)
+    pauses = np.flatnonzero(quiet | other)
+    if not len(pauses) and left > previous_end:
         return note.start_s
-    onset = left + int(pauses[-1]) + 1
-    if np.any((probability[onset:first] > 0.55) & (np.abs(midi[onset:first] - note.midi) > 1.7)):
-        return note.start_s
-    return max(0.0, (onset - 0.5) * FRAME_S)
+    onset = left + int(pauses[-1]) + 1 if len(pauses) else left
+    return min(note.start_s, max(0.0, (onset - 0.5) * FRAME_S))
+
+
+def smooth_vocal_turns(notes: list[Note], rms, midi, voicing, silence) -> list[Note]:
+    """Collapse vibrato and short pitch scoops within one sustained syllable."""
+    def stable(note: Note) -> bool:
+        start, end = (round(t / FRAME_S + 0.5) for t in (note.start_s, note.end_s))
+        center = (np.abs(midi[start:end] - note.midi) < 0.26) & (voicing[start:end] >= 0.6)
+        return np.count_nonzero(center) >= max(5, 0.55 * len(center))
+
+    def continuous(left: Note, right: Note) -> bool:
+        if abs(left.midi - right.midi) != 1 or right.start_s - left.end_s > 0.026:
+            return False
+        at = round((left.end_s + right.start_s) / (2 * FRAME_S))
+        span = slice(max(0, at - 4), at + 5)
+        level = rms[span]
+        # A clean semitone step (including a short passing tone) is not
+        # vibrato. Protect it even in legato singing without a level drop.
+        if stable(left) and stable(right):
+            return False
+        return (not silence[span].any() and np.count_nonzero(midi[span] < 0) < 2
+                and level.min() > 0.42 * level.max())
+
+    def duration(n: Note) -> float:
+        return n.end_s - n.start_s
+
+    result: list[Note] = []
+    index = 0
+    while index < len(notes):
+        first = notes[index]
+        end = index + 1
+        while end < len(notes) and continuous(notes[end - 1], notes[end]):
+            if end > index + 1 and (notes[end].midi != notes[end - 2].midi or duration(notes[end - 1]) > 0.16):
+                break
+            end += 1
+        if end - index >= 3:
+            # Repeated oscillations straddling a semitone boundary. The
+            # dominant pitch is the one sustained for more voiced time.
+            run = notes[index:end]
+            weights = {}
+            for n in run:
+                weights[n.midi] = weights.get(n.midi, 0) + duration(n) * n.strength
+            pitch = max(weights, key=weights.get)
+            result.append(replace(first, end_s=run[-1].end_s, midi=pitch,
+                                  strength=max(n.strength for n in run if n.midi == pitch)))
+            index = end
+            continue
+        if end == index + 2:
+            second = notes[index + 1]
+            short, long = sorted((first, second), key=duration)
+            scoop = short is first and not stable(short) and duration(short) < min(0.17, 0.87 * duration(long))
+            if scoop or duration(short) < min(0.15, 0.67 * duration(long)):
+                result.append(replace(long, start_s=first.start_s, end_s=second.end_s))
+                index = end
+                continue
+        result.append(first)
+        index += 1
+    return result
+
+
+def check_pitch_centers(notes: list[Note], midi, probability, rms) -> list[Note]:
+    """Resolve borderline semitones using the sung vowel within each note."""
+    if not notes:
+        return []
+    key = estimate_key(notes)
+    scale = {(key["do_midi"] + step) % 12 for step in MAJOR_SCALE}
+    count = Counter(n.midi for n in notes)
+    held = np.zeros(12)
+    for n in notes:
+        held[n.midi % 12] += n.strength * min(0.45, n.end_s - n.start_s)
+    result = []
+    for n in notes:
+        a, b = (round(t / FRAME_S + 0.5) for t in (n.start_s, n.end_s))
+        local, level = midi[a:b], rms[a:b]
+        weights = probability[a:b] * (level / (level.max(initial=0) + 1e-8)) ** 0.55
+        weights[(np.abs(local - n.midi) > 2.5) | (weights < 0.14)] = 0
+        if weights.sum() > 1:
+            drift = float(np.average(local, weights=weights)) - n.midi
+            neighbor = n.midi + (1 if drift > 0 else -1)
+            # Give a small tie-break to well-supported scale degrees. Never
+            # snap an in-tune accidental to the key or move more than one step.
+            familiar = (held[neighbor % 12] > held[n.midi % 12]
+                        or (count[neighbor] > 0 and count[n.midi] == 1))
+            in_key = neighbor % 12 in scale and n.midi % 12 not in scale
+            threshold = 0.40 if familiar and in_key else 0.50
+            if 35 <= neighbor <= 89 and abs(drift) >= threshold:
+                n = replace(n, midi=neighbor, uncertain=True)
+        result.append(n)
+    return result
 
 
 def refine_melody(events, vocals: np.ndarray, duration: float, original: np.ndarray) -> tuple[list[Note], list[dict]]:
@@ -201,9 +301,8 @@ def refine_melody(events, vocals: np.ndarray, duration: float, original: np.ndar
             continue
         if joined and index + 1 < len(notes) and note.end_s - note.start_s < 0.14:
             previous, following = joined[-1], notes[index + 1]
-            # A short semitone or octave excursion between two parts of the
-            # same vowel needs its own attack to become a separate note.
-            if (previous.midi == following.midi and abs(note.midi - previous.midi) in (1, 12)
+            # Brief octave errors can interrupt a sustained vowel.
+            if (previous.midi == following.midi and abs(note.midi - previous.midi) == 12
                     and min(previous.end_s - previous.start_s, following.end_s - following.start_s) >= 0.10
                     and note.start_s - previous.end_s <= 0.02 and following.start_s - note.end_s <= 0.02):
                 left, right = np.searchsorted(frames, (previous.end_s - 0.04, note.start_s + 0.04))
@@ -221,6 +320,7 @@ def refine_melody(events, vocals: np.ndarray, duration: float, original: np.ndar
                 continue
         joined.append(note)
 
+    joined = smooth_vocal_turns(joined, rms, continuous, probability, silence)
     onsets = {}
     previous_end = 0
     for index, note in enumerate(joined):
@@ -239,4 +339,4 @@ def refine_melody(events, vocals: np.ndarray, duration: float, original: np.ndar
         if last > first and float(np.max(rms[first:last])) >= floor:
             review.append({"code": "possible_voice", "source_start_s": candidate.start_s,
                            "source_end_s": candidate.end_s, "message": "这处有候选音，发声证据较弱，暂留作休止。"})
-    return joined, review
+    return check_pitch_centers(joined, continuous, probability, rms), review

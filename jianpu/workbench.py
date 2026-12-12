@@ -21,9 +21,10 @@ from uuid import uuid4
 import numpy as np
 import soundfile as sf
 
-from .analysis import ALGORITHM_VERSION, SongAnalysis
+from .analysis import ALGORITHM_VERSION, SeparatedTrack, SongAnalysis
 from .chords import CHORD_ALGORITHM_VERSION, ChordError, chart_with_strums, saved_bar_chart
-from .guitar import guitar_accompaniment
+from .guitar import backing_drum_level, guitar_accompaniment, mix_with_drums
+from .drums import PATTERNS, custom_plan, render_drums
 from .history import HistoryError, PracticeHistory, SavedChordPractice
 from .pipeline import SAMPLE_RATE, TranscriptionError, decode_clip, transcribe
 from .practice import PracticeError, ScorePractice, cached_wav
@@ -239,7 +240,7 @@ class Workbench:
             "accompaniment_url": f"/media/selection/chords/{practice_id}/accompaniment.wav",
         }
 
-    def save_selection_chords(self, practice_id: str) -> None:
+    def save_selection_chords(self, practice_id: str, drum_settings: dict | None = None) -> None:
         with self.lock:
             result = self.selection_chords.get(practice_id)
         if result is None:
@@ -260,7 +261,7 @@ class Workbench:
                     if target.tell() != frames:
                         raise HistoryError("原音选段写入不完整，请重试。")
                 with self.lock:
-                    self.history.save_chord_practice(practice_id, saved, original)
+                    self.history.save_chord_practice(practice_id, saved, original, drum_settings)
                     existing = self.practices.get(practice_id)
                     if isinstance(existing, ChordPractice):
                         self.practices[practice_id] = ChordPractice(existing.original, saved)
@@ -274,27 +275,39 @@ class Workbench:
             practice = self._open_practice(practice_id)
             return practice if isinstance(practice, ChordPractice) else None
 
-    def chord_practice_response(self, practice_id: str) -> dict | None:
+    def chord_practice_response(self, practice_id: str, *, drums: bool = False, grid: bool = False) -> dict | None:
         practice = self.get_chord_practice(practice_id)
         if practice is None:
             return None
         saved = practice.saved
         current_chart = saved.chords.get("algorithm_version") == CHORD_ALGORITHM_VERSION
-        if current_chart and saved.chords.get("strums"):
-            return {**practice.response(practice_id), "chords": saved.chords}
-        try:
+        chart = saved.chords
+        if not (current_chart and chart.get("strums")):
+            try:
+                excerpt = self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s)
+                if current_chart:
+                    bars = self.audio_operation("恢复小节拍点", excerpt,
+                                                lambda analysis: analysis.selection_bar_grid(excerpt.first, excerpt.last))
+                    chart = chart_with_strums(chart, bars, excerpt.last - excerpt.first)
+                else:
+                    chart = self.chord_chart(excerpt)
+            except (ChordError, PracticeError) as error:
+                if not chart.get("measures"):
+                    return {**practice.response(practice_id), "chords": None, "chord_error": str(error)}
+                frames = round((saved.end_s - saved.start_s) * SAMPLE_RATE)
+                chart = saved_bar_chart(chart, frames)
+
+        # Upgrade the first time the listener requests drums. Simply opening a
+        # saved chart or playing its dry guitar doesn't require percussion analysis.
+        previous = chart.get("drum_plan", {})
+        if chart.get("strums") and ((drums and not previous) or (grid and "grid" not in previous)):
             excerpt = self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s)
-            if current_chart:
-                grid = self.audio_operation("恢复小节拍点", excerpt,
-                                            lambda analysis: analysis.selection_bar_grid(excerpt.first, excerpt.last))
-                chart = chart_with_strums(saved.chords, grid, excerpt.last - excerpt.first)
-            else:
-                chart = self.chord_chart(excerpt)
-        except (ChordError, PracticeError) as error:
-            if not saved.chords.get("measures"):
-                return {**practice.response(practice_id), "chords": None, "chord_error": str(error)}
-            frames = round((saved.end_s - saved.start_s) * SAMPLE_RATE)
-            chart = saved_bar_chart(saved.chords, frames)
+            plan = self.audio_operation("恢复选段鼓点", excerpt, lambda analysis: analysis.selection_drum_plan(
+                excerpt.first, excerpt.last, chart["strums"],
+            ))
+            chart = {**chart, "drum_plan": {**plan, **previous}}
+        if chart is saved.chords:
+            return {**practice.response(practice_id), "chords": chart}
         with self.lock:
             current = self.practices.get(practice_id)
             if current is practice:
@@ -338,11 +351,11 @@ class Workbench:
         self, practice_id: str, original: Path, start_s: float, end_s: float, *, vocals: bool,
     ) -> np.ndarray:
         excerpt = self.practice_excerpt(practice_id, original, start_s, end_s)
-        return self.separated_track(excerpt, vocals=vocals)
+        return self.separated_track(excerpt, source="vocals" if vocals else "accompaniment")
 
-    def selection_guitar(self, practice_id: str, *, saved: bool) -> Path | None:
+    def selection_guitar(self, practice_id: str, *, saved: bool, drums: bool = False) -> Path | None:
         if saved:
-            response = self.chord_practice_response(practice_id)
+            response = self.chord_practice_response(practice_id, drums=drums)
             chart = response.get("chords") if response else None
         else:
             with self.lock:
@@ -353,26 +366,89 @@ class Workbench:
         spans = chart["strums"]
         digest = hashlib.sha256(json.dumps(spans).encode("ascii")).hexdigest()
         with self.selection_guitar_lock:
-            return cached_wav(self.root / f"guitar-{digest}.wav", lambda: guitar_accompaniment(spans))
+            guitar = cached_wav(self.root / f"guitar-{digest}.wav", lambda: guitar_accompaniment(spans))
+        if not drums:
+            return guitar
+        # Identical chord spans can share the dry guitar, but each recording has its own drums.
+        plan = chart.get("drum_plan")
+        if plan and plan["mode"] == "quiet":
+            return guitar
+        arrangement = hashlib.sha256(json.dumps([practice_id, digest, plan]).encode("ascii")).hexdigest()
+        path = self.root / f"guitar-drums-{arrangement}.wav"
+        if path.is_file():
+            return path
+        excerpt = self.selection_excerpt(practice_id)
+        if excerpt is None:
+            return None
 
-    def selection_accompaniment(self, practice_id: str) -> np.ndarray | None:
+        def render(analysis: SongAnalysis) -> Path:
+            def mix() -> np.ndarray:
+                part = plan or analysis.selection_drum_plan(excerpt.first, excerpt.last, spans)
+                if part["mode"] == "original":
+                    drums_clip = analysis.separated_clip(excerpt.first, excerpt.last, source="drums")
+                else:
+                    drums_clip = render_drums(part, excerpt.last - excerpt.first)
+                return mix_with_drums(sf.read(guitar, dtype="float32")[0], drums_clip)
+
+            return cached_wav(path, mix)
+
+        return self.audio_operation("准备吉他与架子鼓", excerpt, render)
+
+    def selection_percussion(self, practice_id: str, choice: str, saved: bool) -> Path | None:
+        if choice not in ("auto", "original", *PATTERNS):
+            raise InputError("请选择可用的配鼓方式。")
+        if saved:
+            response = self.chord_practice_response(practice_id, drums=True, grid=choice in PATTERNS)
+            chart = response.get("chords") if response else None
+        else:
+            with self.lock:
+                selection = self.selection_chords.get(practice_id)
+                chart = selection.chart if selection else None
+        if not chart or not chart.get("strums"):
+            return None
+        plan = chart["drum_plan"]
+        kind = plan["mode"] if choice == "auto" else choice
+        if kind == "original" and plan["mode"] != "original":
+            raise InputError("这段没有检测到原曲鼓声，可以选择自选鼓型。")
+        excerpt = self.selection_excerpt(practice_id)
+        if excerpt is None:
+            return None
+        digest = hashlib.sha256(json.dumps([practice_id, kind, plan]).encode("ascii")).hexdigest()
+        path = self.root / f"drums-{digest}.wav"
+        if path.is_file():
+            return path
+
+        def render(analysis):
+            def audio():
+                if kind == "original":
+                    track = analysis.separated_clip(excerpt.first, excerpt.last, source="drums")
+                else:
+                    pattern = custom_plan(plan["grid"], kind) if kind in PATTERNS else plan
+                    track = render_drums(pattern, excerpt.last - excerpt.first)
+                return backing_drum_level(track)
+            return cached_wav(path, audio)
+        return self.audio_operation("准备鼓轨", excerpt, render)
+
+    def selection_excerpt(self, practice_id: str) -> AudioExcerpt | None:
         with self.lock:
             selection = self.selection_chords.get(practice_id)
         if selection is not None:
-            excerpt = AudioExcerpt(selection.song.path, selection.song.frames, selection.first, selection.last)
-        else:
-            practice = self.get_chord_practice(practice_id)
-            if practice is None:
-                return None
-            saved = practice.saved
-            excerpt = self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s)
-        return self.separated_track(excerpt, vocals=False)
+            return AudioExcerpt(selection.song.path, selection.song.frames, selection.first, selection.last)
+        practice = self.get_chord_practice(practice_id)
+        if practice is None:
+            return None
+        saved = practice.saved
+        return self.practice_excerpt(practice_id, practice.original, saved.start_s, saved.end_s)
 
-    def separated_track(self, excerpt: AudioExcerpt, *, vocals: bool) -> np.ndarray:
+    def selection_accompaniment(self, practice_id: str) -> np.ndarray | None:
+        excerpt = self.selection_excerpt(practice_id)
+        return self.separated_track(excerpt, source="accompaniment") if excerpt else None
+
+    def separated_track(self, excerpt: AudioExcerpt, *, source: SeparatedTrack) -> np.ndarray:
         try:
             return self.audio_operation(
-                "准备歌词音频" if vocals else "准备伴奏音频", excerpt,
-                lambda analysis: analysis.separated_clip(excerpt.first, excerpt.last, vocals=vocals),
+                "准备歌词音频" if source == "vocals" else "准备伴奏音频", excerpt,
+                lambda analysis: analysis.separated_clip(excerpt.first, excerpt.last, source=source),
             )
         except Exception as error:
             LOGGER.warning("Could not prepare a separated audio track", exc_info=True)

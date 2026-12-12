@@ -88,7 +88,27 @@
       <p class="score-tool-status" id="selection-chord-status" role="status"></p>
       <div id="selection-guitar-player" hidden>
         <h3>自动和弦伴奏</h3>
-        <audio id="selection-guitar" controls preload="none" aria-label="连续播放各小节的吉他伴奏"></audio>
+        <div class="drum-controls">
+          <label>配鼓方式<select id="drum-mode">
+            <option value="auto">自动推荐</option><option value="original">跟随原鼓</option>
+            <option value="custom">自选鼓型</option><option value="off">纯吉他</option>
+          </select></label>
+          <label id="drum-pattern-field" hidden>鼓型<select id="drum-pattern">
+            <option value="gentle">轻轻打拍</option><option value="pop">流行基础</option>
+            <option value="half_time">舒缓半拍</option><option value="driving">律动推进</option>
+          </select></label>
+          <label>鼓声音量 <output id="drum-level"></output>
+            <input id="drum-volume" type="range" min="0" max="100" step="1">
+          </label>
+        </div>
+        <p id="drum-description" class="practice-time"></p>
+        <div class="drum-transport">
+          <button type="button" class="button secondary" id="backing-play">播放整段</button>
+          <button type="button" class="button secondary" id="backing-preview">试听本小节</button>
+          <input type="range" id="backing-position" aria-label="伴奏播放位置" min="0" step="0.01" value="0">
+          <output id="backing-time"></output>
+        </div>
+        <p class="score-tool-status" id="selection-guitar-status" role="status"></p>
       </div>
       <p class="legend">点和弦名试听吉他。</p>
       <ol class="chord-chart" id="selection-chord-list" aria-label="各小节的吉他和弦"></ol>

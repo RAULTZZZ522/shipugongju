@@ -93,6 +93,12 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .history-panel, .selection-chords { margin-top: 16px; padding: 15px 20px; border: 1px solid var(--edge); border-radius: 16px; background: var(--paper); }
 .selection-chords h2 { font-size: 16px; margin-bottom: 7px; }
 .selection-chords audio { display: block; width: min(100%, 420px); height: 34px; margin: 8px 0; }
+.drum-controls, .drum-transport { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 8px 0; }
+.drum-controls label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.drum-controls [hidden] { display: none; }
+.drum-controls select { border: 1px solid #c8d7ca; border-radius: 6px; padding: 6px; background: #fffef9; color: var(--ink); }
+.drum-controls input, .drum-transport input { accent-color: var(--teal); }
+.drum-transport output, #drum-level { font-variant-numeric: tabular-nums; font-size: 13px; }
 #save-selection-chords { margin-top: 10px; }
 .chord-chart { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px 0; list-style: none; padding: 0; margin: 8px 0 0; }
 .chord-chart:empty, .selection-chords:has(.chord-chart:empty) .legend { display: none; }

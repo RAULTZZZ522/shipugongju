@@ -92,9 +92,16 @@ def main():
     parser.add_argument("--details", action="store_true", help="列出每处的原歌秒数和 MIDI 音高")
     args = parser.parse_args()
     try:
-        errors = compare(read_notes(args.reference), read_notes(args.detected), args.tolerance)
+        reference = read_notes(args.reference)
+        detected = read_notes(args.detected)
+        errors = compare(reference, detected, args.tolerance)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
+    correct = len(reference) - len(errors["missed"]) - len(errors["wrong"])
+    print(f"参考 {len(reference)} 个音，检出 {len(detected)} 个，音高和起音均匹配 {correct} 个。")
+    if reference and detected:
+        print(f"精确率 {correct / len(detected):.1%}，召回率 {correct / len(reference):.1%}，"
+              f"F1 {2 * correct / (len(reference) + len(detected)):.1%}。")
     for key, label in (("extra", "多音"), ("wrong", "错音"), ("missed", "漏音")):
         print(f"{label}  {len(errors[key])}")
         if args.details and key == "wrong":
