@@ -11,6 +11,7 @@ from urllib.parse import quote
 from imageio_ffmpeg import get_ffmpeg_exe
 
 from .chords import measure_chord
+from .fretboard import fretboard, fretboard_defs
 
 
 def clock(seconds: float) -> str:
@@ -125,7 +126,10 @@ def measure_heading(measure: dict, *, audition: bool = False, ensemble: bool = F
             f'<button class="chord-preview chord-mix" type="button" aria-pressed="false" aria-label="{title}" '
             f'data-chord-audio="{escape(mix_url)}">合听</button>'
         )
-    return f'<div class="bar-label">{label}</div><div class="bar-chords">{name}</div>'
+    return (
+        f'<div class="bar-heading"><div class="bar-controls"><div class="bar-label">{label}</div>'
+        f'<div class="bar-chords">{name}</div></div>{fretboard(symbol, interactive=audition)}</div>'
+    )
 
 
 def render_measure(
@@ -166,6 +170,7 @@ def render_preview(score: dict, melody, melody_rate: int, original=None, origina
         players += audio_player("原唱片段", original, original_rate)
     preview_file = Path(__file__).with_name("score_preview.html")
     return Template(preview_file.read_text(encoding="utf-8")).substitute(
+        fretboards=fretboard_defs(measure_chord(measure) for measure in score["measures"]),
         notation_css=preview_file.with_name("score_notation.css").read_text(encoding="utf-8"),
         title=escape(Path(score["source"]).stem),
         time_range=f'{clock(segment["start_s"])}–{clock(segment["end_s"])}',

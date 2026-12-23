@@ -9,6 +9,7 @@
   <script src="/workbench.js" type="module"></script>
 </head>
 <body>
+  <!-- fretboards -->
   <header class="masthead">
     <div class="masthead-content">
       <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -98,7 +99,7 @@
       <audio id="selection-chord-audio" controls preload="metadata" aria-label="保存的原音选段" hidden></audio>
       <p class="score-tool-status" id="selection-chord-status" role="status"></p>
       <div id="instrumental-slot"></div>
-      <p class="legend">点歌词可以改字，点和弦名单听吉他，点「换和弦」试听和挑选，点「合听」试听本小节。</p>
+      <p class="legend">点和弦名听吉他，点指法图放大。「合听」播放本小节，「换和弦」可对比指法和试听。</p>
       <ol class="chord-chart" id="selection-chord-list" aria-label="各小节的吉他和弦"></ol>
       <p class="chord-preview-status" data-chord-preview-status role="status"></p>
       <button class="button secondary" id="save-selection-chords" type="button" hidden>保存这段</button>
@@ -217,7 +218,7 @@
             </div>
             <details id="score-legend">
               <summary>怎么看谱</summary>
-              <p>点歌词可以改字，点和弦名单听吉他，点「换和弦」试听和挑选，点「合听」试听本小节。拖动简谱可跳到想听的位置。开启「自动翻页」，播放时高亮音符会跟着谱面换行，保持在屏幕中央。</p>
+              <p>点和弦名听吉他，点指法图放大。「合听」播放本小节，「换和弦」可对比指法和试听。点歌词可以改字，拖动简谱可跳到想听的位置。开启「自动翻页」，播放时高亮音符会跟着谱面换行，保持在屏幕中央。</p>
               <p>0 表示停一下。数字上方的点表示唱高些，下方的点表示唱低些。鼓点按小节内的时间从左到右排列。</p>
             </details>
           </div>
@@ -248,6 +249,27 @@
       <button type="submit" id="lyric-apply" class="button primary" disabled>保存修改</button>
     </div>
   </form>
+  <dialog id="chord-detail" aria-labelledby="detail-title detail-name">
+    <div class="picker-heading">
+      <h2 id="detail-title">吉他指法</h2>
+      <button type="button" class="picker-close" id="detail-close" aria-label="关闭指法图" autofocus>×</button>
+    </div>
+    <div class="detail-caption">
+      <strong id="detail-name"></strong>
+      <span id="detail-position"></span>
+    </div>
+    <div class="detail-neck">
+      <svg class="fretboard" viewBox="0 0 176 154" role="img"><use/></svg>
+      <div class="detail-tuning" aria-hidden="true">
+        <span>E</span><span>A</span><span>D</span><span>G</span><span>B</span><span>E</span>
+      </div>
+    </div>
+    <p class="detail-direction">六弦（粗）<span aria-hidden="true"></span>一弦（细）</p>
+    <div class="detail-key">
+      <span><b>1</b>食指</span><span><b>2</b>中指</span><span><b>3</b>无名指</span><span><b>4</b>小指</span>
+    </div>
+    <p class="detail-legend"><span>○ 空弦</span><span>× 不弹</span><span><i></i>横按</span><span>左侧数字为起始品</span></p>
+  </dialog>
   <dialog id="chord-picker" aria-labelledby="picker-title">
     <div class="picker-heading">
       <h2 id="picker-title">换和弦</h2>
@@ -255,9 +277,13 @@
     </div>
     <fieldset id="picker-panel">
       <div class="picker-compare">
-        <button type="button" id="picker-current"><span>▶ 听当前</span><strong></strong></button>
+        <button type="button" id="picker-current"><strong></strong>
+          <svg class="fretboard" viewBox="0 0 176 154" aria-hidden="true"><use/></svg>
+          <span>▶ 听当前</span></button>
         <span aria-hidden="true">→</span>
-        <button type="button" id="picker-selected"><span>▶ 听所选</span><strong></strong></button>
+        <button type="button" id="picker-selected"><strong></strong>
+          <svg class="fretboard" viewBox="0 0 176 154" aria-hidden="true"><use/></svg>
+          <span>▶ 听所选</span></button>
       </div>
       <div class="picker-listen">
         <label><input type="radio" name="chord-listen" value="solo" checked>单听吉他</label>

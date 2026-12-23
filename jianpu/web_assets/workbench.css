@@ -104,7 +104,7 @@ h1 { font-family: "Songti SC", SimSun, serif; font-size: clamp(34px, 5vw, 51px);
 .drum-controls input, .drum-transport input { accent-color: var(--teal); }
 .drum-transport output, #drum-level { font-variant-numeric: tabular-nums; font-size: 13px; }
 #save-selection-chords { margin-top: 10px; }
-.chord-chart { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 186px), 1fr)); gap: 8px 0; list-style: none; padding: 0; margin: 8px 0 0; }
+.chord-chart { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 252px), 1fr)); gap: 8px 0; list-style: none; padding: 0; margin: 8px 0 0; }
 .chord-chart:empty, .selection-chords:has(.chord-chart:empty) .legend { display: none; }
 .chord-chart li { padding: 3px 12px; border-left: 1px solid var(--edge); }
 .history-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
@@ -429,17 +429,58 @@ html:has(#floating-player:not([hidden])) { scroll-padding-bottom: calc(100px + e
 }
 @media print { .floating-player { display: none; } }
 
+/* A compact diagram in the bar header opens a full-size, numbered fretboard. */
+.chord-diagram { padding: 2px 0; border: 0; border-radius: 9px; background: transparent; cursor: zoom-in; }
+.chord-diagram .fretboard { width: 78px; }
+.chord-diagram:hover, .chord-diagram:focus-visible { background: #e8efe6; }
+.measure:has(.chord-diagram) { min-width: min(100%, 252px); }
+.bar-heading { container-type: inline-size; }
+.bar-controls { flex: 1; }
+.bar-heading .bar-label { white-space: normal; }
+#chord-detail[open] { width: min(400px, calc(100vw - 24px)); }
+.detail-caption { display: flex; gap: 12px; align-items: center; justify-content: center; margin: 12px 0; }
+#detail-name { font: bold 36px/1.1 Consolas, monospace; color: var(--teal); }
+#detail-position { padding: 4px 9px; font-size: 12px; border-radius: 6px; background: #f9ecd4; color: var(--amber); }
+.detail-neck { width: min(100%, 282px, 50dvh); margin-inline: auto; }
+.detail-neck .fretboard { width: 100%; }
+.detail-tuning { display: grid; grid-template-columns: repeat(6, 1fr); text-align: center;
+  margin: 0 7.955% 0 10.227%; font: 600 14px/1.2 Consolas, monospace; color: var(--teal); }
+.detail-direction { display: flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 12px; margin: 10px 0 20px; color: var(--muted); }
+.detail-direction span { width: 25%; height: 1px; background: var(--edge); }
+.detail-key, .detail-legend { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 4px; }
+.detail-key { padding: 15px 0 0; border-top: 1px solid var(--edge); font-size: 13px; }
+.detail-key span, .detail-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.detail-key b { border-radius: 50%; text-align: center; background: var(--teal); color: white; width: 21px; line-height: 21px; }
+.detail-legend { font-size: 12px; color: var(--muted); margin: 14px 0 0; }
+.detail-legend i { width: 16px; height: 6px; border-radius: 5px; background: var(--teal); }
+@media (max-width: 395px) {
+  #chord-detail[open] { padding: 14px; }
+  .detail-key, .detail-legend { font-size: 11px; }
+  .detail-key span { gap: 3px; }
+  .detail-key b { width: 17px; line-height: 17px; }
+}
+
 /* Chord audition and comparison */
 .chord-change { margin-left: 6px; font: 600 12px/2 "Microsoft YaHei", system-ui, sans-serif; background: var(--paper); }
 .bar-chords { display: flex; align-items: center; flex-wrap: wrap; row-gap: 4px; }
-body:has(#chord-picker[open]) { overflow: hidden; }
-#chord-picker {
+@container (max-width: 258px) {
+  .bar-chords { gap: 4px; font-size: 14px; }
+  .bar-chords .chord-preview { margin: 0; padding-inline: 4px; }
+  .chord-diagram .fretboard { width: 72px; }
+}
+@container (max-width: 228px) {
+  .chord-diagram .fretboard { width: 66px; }
+  .bar-chords .chord-preview { padding-inline: 3px; }
+}
+body:has(#chord-picker[open], #chord-detail[open]) { overflow: hidden; }
+#chord-picker, #chord-detail {
   width: min(500px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 28px);
   padding: 20px 24px; border: 1px solid var(--edge); border-radius: 20px;
   background: var(--paper); color: var(--ink); box-shadow: 0 20px 64px #10282144;
   overscroll-behavior: contain;
 }
-#chord-picker::backdrop { background: #10282270; }
+#chord-picker::backdrop, #chord-detail::backdrop { background: #10282270; }
 #picker-panel { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
 .picker-heading, .picker-actions, .picker-listen {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -452,13 +493,18 @@ body:has(#chord-picker[open]) { overflow: hidden; }
 .picker-close { width: 34px; height: 34px; padding: 0; font-size: 23px; background: #edf1e9; border-radius: 50%; }
 .picker-compare { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center; color: var(--muted); }
 .picker-compare button {
-  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
-  padding: 14px 6px; gap: 8px; color: var(--teal); background: #edf3ec;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 10px 6px; gap: 6px; color: var(--teal); background: #edf3ec;
   border-radius: 12px; border: 1px solid #cedecf; font-size: 12px;
 }
 .picker-compare strong { font: 700 23px/1.25 Consolas, monospace; }
 #picker-selected { background: var(--track); color: var(--paper); }
 #picker-selected strong { color: var(--highlight); }
+.picker-compare .fretboard { width: clamp(96px, 16dvh, 132px); max-width: 100%; }
+#picker-selected .fretboard {
+  fill: var(--highlight); --wire: #92aea4; --number: var(--track);
+  --position: #ffda9c; --open: var(--paper);
+}
 .picker-listen { justify-content: center; gap: 24px; margin-top: 10px; }
 .picker-listen label { display: flex; align-items: center; cursor: pointer; font-size: 13px; gap: 5px; padding: 5px 0; }
 .picker-listen input { margin: 0; accent-color: var(--teal); }
@@ -485,6 +531,6 @@ body:has(#chord-picker[open]) { overflow: hidden; }
   .picker-actions .button { padding-inline: 10px; font-size: 13px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  #chord-picker[open] { animation: open-picker .18s ease-out; }
+  #chord-picker[open], #chord-detail[open] { animation: open-picker .18s ease-out; }
   @keyframes open-picker { from { opacity: 0; transform: translateY(8px) scale(.99); } }
 }

@@ -20,6 +20,7 @@ import numpy as np
 
 from .chords import ChordError, KINDS, NAMES
 from .drums import DEFAULT_SETTINGS, PATTERNS, drum_marks, score_grid
+from .fretboard import fretboard_defs
 from .guitar import CHORD_PREVIEW_SECONDS, guitar_strum
 from .history import HistoryConflict, HistoryError
 from .lyrics import display_lyrics, lyrics_need_update
@@ -33,7 +34,6 @@ from .workbench import InputError, Workbench
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "web_assets"
 STATIC = {
-    "/": (ASSETS / "index.html", "text/html; charset=utf-8"),
     "/workbench.css": (ASSETS / "workbench.css", "text/css; charset=utf-8"),
     "/workbench.js": (ASSETS / "workbench.js", "text/javascript; charset=utf-8"),
     "/practice.js": (ASSETS / "practice.js", "text/javascript; charset=utf-8"),
@@ -246,6 +246,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def show(self, path: str, query: str) -> None:
         workbench = self.server.workbench
+        if path == "/":
+            page = (ASSETS / "index.html").read_text(encoding="utf-8")
+            payload = page.replace("<!-- fretboards -->", fretboard_defs(NAMES)).encode("utf-8")
+            self.send_stream(BytesIO(payload), len(payload), "text/html; charset=utf-8")
+            return
         if path in STATIC:
             self.send_file(*STATIC[path])
             return

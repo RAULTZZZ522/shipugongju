@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import NamedTuple
 
 import numpy as np
 
@@ -14,39 +15,66 @@ CHORD_PREVIEW_SECONDS = 4.0
 CHORD_TAIL_SECONDS = 0.8
 
 OPEN_STRINGS = (40, 45, 50, 55, 59, 64)
+# Read each pattern from low E to high E. Each pair gives the frets
+# (x = mute) and left-hand fingers (0 = no finger on this string).
 OPEN_SHAPES = {
-    "C": (None, 3, 2, 0, 1, 0),
-    "D": (None, None, 0, 2, 3, 2),
-    "G": (3, 2, 0, 0, 0, 3),
-    "Dm": (None, None, 0, 2, 3, 1),
-    "C7": (None, 3, 2, 3, 1, 0),
-    "D7": (None, None, 0, 2, 1, 2),
-    "G7": (3, 2, 0, 0, 0, 1),
-    "B7": (None, 2, 1, 2, 0, 2),
+    "C":  ("x32010", "032010"),
+    "D":  ("xx0232", "000132"),
+    "G":  ("320003", "210003"),
+    "Dm": ("xx0231", "000231"),
+    "C7": ("x32310", "032410"),
+    "D7": ("xx0212", "000213"),
+    "G7": ("320001", "320001"),
+    "B7": ("x21202", "021304"),
 }
-E_SHAPES = ((0, 2, 2, 1, 0, 0), (0, 2, 2, 0, 0, 0), (0, 2, 0, 1, 0, 0),
-            (0, 2, 0, 0, 0, 0), (0, 2, 1, 1, 0, 0), (0, 2, 2, 2, 0, 0), (0, 2, 4, 4, 0, 0))
-A_SHAPES = ((None, 0, 2, 2, 2, 0), (None, 0, 2, 2, 1, 0), (None, 0, 2, 0, 2, 0),
-            (None, 0, 2, 0, 1, 0), (None, 0, 2, 1, 2, 0), (None, 0, 2, 2, 3, 0), (None, 0, 2, 2, 0, 0))
+# For movable shapes the third column reserves finger 1 for the barre.
+E_SHAPES = {
+    "":     ("022100", "023100", "134211"),
+    "m":    ("022000", "023000", "134111"),
+    "7":    ("020100", "020100", "131211"),
+    "m7":   ("020000", "020000", "131111"),
+    "maj7": ("021100", "031200", "142311"),
+    "sus4": ("022200", "012300", "123411"),
+    "sus2": ("024400", "013400", "123411"),
+}
+A_SHAPES = {
+    "":     ("x02220", "001230", "012341"),
+    "m":    ("x02210", "002310", "013421"),
+    "7":    ("x02020", "002030", "013141"),
+    "m7":   ("x02010", "002010", "013121"),
+    "maj7": ("x02120", "002130", "013241"),
+    "sus4": ("x02230", "001240", "012341"),
+    "sus2": ("x02200", "001200", "013411"),
+}
 
 
-def guitar_voicing(symbol: str) -> tuple[int, ...]:
+class Fingering(NamedTuple):
+    frets: tuple[int | None, ...]
+    fingers: tuple[int, ...]
+
+
+@lru_cache(maxsize=len(NAMES))
+def guitar_fingering(symbol: str) -> Fingering:
     try:
         root, quality = divmod(NAMES.index(symbol), len(KINDS))
     except ValueError as error:
         raise ChordError("找不到这个和弦，请从谱面上选择。") from error
 
+    offset = 0
     if symbol in OPEN_SHAPES:
-        shape = OPEN_SHAPES[symbol]
-        fret = 0
+        pattern, fingers = OPEN_SHAPES[symbol]
     else:
-        # Move the E or A shape along the neck, picking the lower position.
         e_fret, a_fret = ((root - string) % 12 for string in OPEN_STRINGS[:2])
-        if e_fret <= a_fret:
-            shape, fret = E_SHAPES[quality], e_fret
-        else:
-            shape, fret = A_SHAPES[quality], a_fret
-    return tuple(string + tab + fret for string, tab in zip(OPEN_STRINGS, shape) if tab is not None)
+        shapes, offset = (E_SHAPES, e_fret) if e_fret <= a_fret else (A_SHAPES, a_fret)
+        pattern, open_hand, barre_hand = shapes[KINDS[quality]]
+        fingers = barre_hand if offset else open_hand
+    frets = tuple(None if tab == "x" else int(tab) + offset for tab in pattern)
+    return Fingering(frets, tuple(map(int, fingers)))
+
+
+def guitar_voicing(symbol: str) -> tuple[int, ...]:
+    frets = guitar_fingering(symbol).frets
+    return tuple(string + fret for string, fret in zip(OPEN_STRINGS, frets) if fret is not None)
 
 
 def guitar_strum(symbol: str, frames: int) -> np.ndarray:

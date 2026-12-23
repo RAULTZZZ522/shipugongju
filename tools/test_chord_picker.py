@@ -1,14 +1,17 @@
 """Chord auditions, immutable bar changes and persisted score edits."""
 import json
 import unittest
+from xml.etree import ElementTree
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
 
-from jianpu.chords import CHORD_ALGORITHM_VERSION, NAMES, ChordError, replace_chord
-from jianpu.guitar import guitar_strum
+from jianpu.chords import CHORD_ALGORITHM_VERSION, NAMES, PITCHES, ChordError, replace_chord
+from jianpu.fretboard import fretboard_defs
+from jianpu.guitar import OPEN_STRINGS, guitar_fingering, guitar_strum, guitar_voicing
+from jianpu.score_preview import measure_heading
 from jianpu.history import PracticeHistory
 from jianpu.pipeline import SAMPLE_RATE
 from jianpu.practice import EditConflict, ScorePractice
@@ -21,6 +24,43 @@ class ChordPickerTests(unittest.TestCase):
                 sample = guitar_strum(symbol, 4096)
                 self.assertTrue(np.isfinite(sample).all())
                 self.assertGreater(np.max(np.abs(sample)), 0)
+
+    def test_every_fingering_matches_the_recorded_voicing(self):
+        for symbol, pitches in zip(NAMES, PITCHES, strict=True):
+            with self.subTest(symbol=symbol):
+                frets, fingers = guitar_fingering(symbol)
+                notes = tuple(key + fret for key, fret in zip(OPEN_STRINGS, frets, strict=True) if fret is not None)
+                self.assertEqual(notes, guitar_voicing(symbol))
+                # Open x32310 is a common dominant seventh voicing without the fifth.
+                expected = set(pitches) - ({7} if symbol == "C7" else set())
+                self.assertEqual({note % 12 for note in notes}, expected)
+                self.assertEqual(notes[0] % 12, pitches[0])
+                for fret, finger in zip(frets, fingers, strict=True):
+                    self.assertIn(finger, range(1, 5) if fret else [0])
+                for finger in (2, 3, 4):
+                    self.assertLessEqual(fingers.count(finger), 1)
+                barre = [i for i, finger in enumerate(fingers) if finger == 1]
+                if len(barre) > 1:
+                    self.assertEqual(len({frets[i] for i in barre}), 1)
+                    self.assertTrue(all(f >= frets[barre[0]] for f in frets[barre[0]:barre[-1] + 1]))
+
+    def test_diagrams_mark_open_strings_mutes_and_barres(self):
+        defs = ElementTree.fromstring(fretboard_defs([*NAMES, "C"])).find("defs")
+        self.assertEqual(len(defs), len(NAMES))
+        for symbol in NAMES:
+            with self.subTest(symbol=symbol):
+                shape = defs.find(f"g[@id='shape-{symbol}']")
+                frets, fingers = guitar_fingering(symbol)
+                self.assertEqual(len(shape.findall("path[@class='fret-mute']")), frets.count(None))
+                self.assertEqual(len(shape.findall("circle[@class='fret-open']")), frets.count(0))
+                labels = [int(node.text) for node in shape.findall("text[@class='fret-finger']")]
+                self.assertCountEqual(labels, set(fingers) - {0})
+                self.assertEqual(len(shape.findall("rect[@rx='10']")), int(fingers.count(1) > 1))
+                bar = {"number": 1, "chords": [symbol]}
+                for interactive in (False, True):
+                    html = measure_heading(bar, audition=interactive, ensemble=interactive)
+                    self.assertIn(f'href="#shape-{symbol}"', html)
+                    self.assertEqual('class="chord-diagram"' in html, interactive)
 
     def test_replace_preserves_timing_and_first_detection(self):
         chart = {"measures": [{"number": 1, "chords": ["C"]}], "strums": [["C", 0, 12000]]}

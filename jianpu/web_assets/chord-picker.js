@@ -2,8 +2,36 @@ const byId = id => document.getElementById(id);
 const kinds = { "": "大三和弦", m: "小三和弦", "7": "属七和弦", m7: "小七和弦",
   maj7: "大七和弦", sus4: "挂四和弦", sus2: "挂二和弦" };
 
+function showShape(container, name) {
+  container.querySelector("strong").textContent = name;
+  container.querySelector("use").setAttribute("href", "#shape-" + name);
+}
+
+function installChordDetail() {
+  const detail = byId("chord-detail");
+  byId("detail-close").onclick = () => detail.close();
+  detail.addEventListener("click", event => {
+    if (event.target !== detail) return;
+    const rect = detail.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right ||
+        event.clientY < rect.top || event.clientY > rect.bottom) detail.close();
+  });
+  document.addEventListener("click", event => {
+    const button = event.target.closest(".chord-diagram");
+    if (!button || detail.open) return;
+    const name = button.dataset.chord;
+    const { position, notes } = byId("shape-" + name).dataset;
+    showShape(detail, name);
+    byId("detail-position").textContent = position;
+    detail.querySelector("svg").setAttribute("aria-label", "六弦到一弦，" + notes);
+    detail.showModal();
+    detail.scrollTop = 0;
+  });
+}
+
 // Auditions are isolated from the main transport. Only Apply can change a chart.
 export function installChordPicker({ backing, request, busy, pause, apply }) {
+  installChordDetail();
   const dialog = byId("chord-picker");
   const panel = byId("picker-panel");
   const status = byId("picker-status");
@@ -94,7 +122,7 @@ export function installChordPicker({ backing, request, busy, pause, apply }) {
     for (const button of panel.querySelectorAll("[data-symbol]")) {
       button.setAttribute("aria-pressed", String(button.dataset.symbol === state.choice));
     }
-    selected.querySelector("strong").textContent = state.choice;
+    showShape(selected, state.choice);
     confirm.disabled = state.choice === state.current;
   }
 
@@ -128,8 +156,8 @@ export function installChordPicker({ backing, request, busy, pause, apply }) {
     state = opening;
     panel.disabled = true;
     byId("picker-title").textContent = "第 " + measure.number + " 小节 · 换和弦";
-    current.querySelector("strong").textContent = name;
-    selected.querySelector("strong").textContent = name;
+    showShape(current, name);
+    showShape(selected, name);
     reset.hidden = original === name;
     reset.textContent = "选回 " + original;
     reset.title = "试听最初识别的和弦";
