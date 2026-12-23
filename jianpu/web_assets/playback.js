@@ -73,7 +73,7 @@ export class ScorePlayback {
     measures.addEventListener("pointerdown", (event) => {
       if (!event.isPrimary || event.button !== 0) return;
       this.suppressClick = false;
-      if (event.target.closest("button[data-lyric-id], button[data-chord-audio]")) return;
+      if (event.target.closest("button[data-lyric-id], button[data-chord-audio], .chord-mix, .chord-change")) return;
       if (this.target) this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moving: false };
     });
     window.addEventListener("pointermove", (event) => this.dragTo(event));
@@ -175,6 +175,14 @@ export class ScorePlayback {
     const under = document.elementFromPoint(x, y)?.closest(".measure");
     const measure = under && this.measures.contains(under)
       ? under : closestAt(this.measures.children, x, y)?.element;
+    const rail = measure?.querySelector(".drum-rail")?.getBoundingClientRect();
+    if (rail && y >= rail.top && y <= rail.bottom) {
+      const first = Number(measure.querySelector(".token").dataset.scoreStartS);
+      const last = Number([...measure.querySelectorAll(".token")].at(-1).dataset.scoreEndS);
+      const fraction = Math.max(0, Math.min(1, (x - rail.left) / Math.max(1, rail.width)));
+      this.seek(first + (last - first) * fraction);
+      return;
+    }
     const tokens = Array.from(measure?.querySelectorAll(".token") ?? []).filter((token) => times.has(token));
     const hit = closestAt(tokens.length ? tokens : times.keys(), x, y);
     if (!hit) return;

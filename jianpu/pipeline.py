@@ -78,7 +78,8 @@ def load_vocal_model():
     return model
 
 
-def separate_stems(mix: np.ndarray, sources: tuple[str, ...]) -> tuple[np.ndarray, ...]:
+def separate_stems(mix: np.ndarray, sources: tuple[str, ...], *,
+                   progress: Callable[[float], None] | None = None) -> tuple[np.ndarray, ...]:
     import torch
     from demucs.apply import apply_model
 
@@ -93,7 +94,32 @@ def separate_stems(mix: np.ndarray, sources: tuple[str, ...]) -> tuple[np.ndarra
         if scale < 1e-7:
             scale = wave.std(unbiased=False).clamp_min(1e-7)
         normalized = (wave - center) / scale
-        stems = apply_model(model, normalized[None], device="cpu", shifts=0, progress=False)[0]
+        pool = None
+        if progress:
+            from demucs.utils import DummyPoolExecutor
+
+            # Keep Demucs' serial inference. It submits every chunk before collecting
+            # the results, so each completed chunk has a known fraction of its pass.
+            class ProgressPool(DummyPoolExecutor):
+                submitted = completed = passes = 0
+
+                def submit(self, func, *args, **kwargs):
+                    if self.completed and self.completed == self.submitted:
+                        self.passes += 1
+                        self.submitted = self.completed = 0
+                    self.submitted += 1
+
+                    def run():
+                        result = func(*args, **kwargs)
+                        self.completed += 1
+                        progress((self.passes + self.completed / self.submitted) / model_count)
+                        return result
+
+                    return super().submit(run)
+
+            model_count = len(getattr(model, "models", [model]))
+            pool = ProgressPool()
+        stems = apply_model(model, normalized[None], device="cpu", shifts=0, progress=False, pool=pool)[0]
         return tuple(
             (stems[model.sources.index(source)] * scale + (center if source == "vocals" else 0)).numpy().T
             for source in sources
@@ -152,6 +178,7 @@ def transcribe(
     source: Path, start_s: float, end_s: float, output_dir: Path, *, ffmpeg: Path | None = None,
     source_name: str | None = None, progress: Callable[[str], None] | None = None,
     analysis: SongAnalysis | None = None, stage6: bool = False, diagnostics: bool = True,
+    window_progress: Callable[[str, int, int, float], None] | None = None,
 ) -> dict:
     started = perf_counter()
     if not math.isfinite(start_s) or not math.isfinite(end_s):
@@ -249,17 +276,18 @@ def transcribe(
                 nonlocal current_stage, last_mark
                 now = perf_counter()
                 progress_times[current_stage] += now - last_mark
-                if next_stage not in announced:
+                if not window_progress and next_stage not in announced:
                     announced.add(next_stage)
                     notify(next_stage)
                 current_stage, last_mark = next_stage, now
 
             melody, vocals, candidate_count, review, window_info = analysis.melody(
-                first, last, Path(temp), mark, diagnostics=diagnostics,
+                first, last, Path(temp), mark, diagnostics=diagnostics, progress=window_progress,
             )
             mark("transcribe")
             timings.update(progress_times)
             step = perf_counter()
+            notify("rhythm")
             beat_map = analysis.beat_map()
             rhythm = beat_map.selection(start_s, start_s + duration_s)
             timings["rhythm"] = perf_counter() - step

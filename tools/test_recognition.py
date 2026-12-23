@@ -5,7 +5,8 @@ import unittest
 
 import numpy as np
 
-from jianpu.drums import LEVEL_HOP, PATTERNS, custom_grid, custom_plan
+from jianpu.drums import LEVEL_HOP, PATTERNS, custom_grid, custom_plan, drum_marks, drum_plan, score_grid
+from jianpu.score import score_strums
 from jianpu.melody import Note
 from jianpu.notation import build_score
 from jianpu.pipeline import SAMPLE_RATE, pitch_signal
@@ -100,6 +101,33 @@ class RhythmTests(unittest.TestCase):
         result = stabilize_beats(beats)
         self.assertLess(abs(result[5] - 250), 2)
         self.assertTrue(np.all(np.diff(result) > 0))
+
+    def test_printed_bars_follow_saved_beats(self):
+        for group, compound in [(3, False), (4, False), (2, True)]:
+            beats = SongBeats(tuple(i / 2 for i in range(20)), (True,) * 20, 0.5,
+                              group, 1, 0.9, 0.9, False, (), compound)
+            segment = {"start_s": 3.25, "duration_s": 4, "end_s": 7.25}
+            score = build_score("sample", segment, [Note(0.1, 0.4, 60, 1)], rhythm=beats.selection(3.25, 7.25))
+            for bar in score["measures"]:
+                bar["chords"] = ["Am"]
+            spans = score_strums(score)
+            plan = {"grid": score_grid(json.loads(json.dumps(score)), spans)}
+            for style in PATTERNS:
+                marks = drum_marks(plan, style)
+                self.assertEqual(marks, [(t, kit) for t, kit, _ in custom_plan(plan["grid"], style)["hits"]])
+                for _, first, last in spans[1:]:
+                    if first < last:
+                        self.assertIn((first, "kick"), marks)
+                self.assertTrue(all(0 <= t < SAMPLE_RATE * 4 for t, _ in marks))
+
+    def test_recorded_drum_accents_use_excerpt_time(self):
+        beats = SongBeats(tuple(i / 2 for i in range(10)), (True,) * 10, .5, 4, 0, .9, .9, False)
+        levels = np.zeros((200, 3))
+        levels[[5, 32, 67, 140], 1] = .7
+        first = 25 * LEVEL_HOP
+        plan = drum_plan(levels, 0, first, first + SAMPLE_RATE * 2, beats, [("C", 0, SAMPLE_RATE * 2)])
+        self.assertEqual(plan["mode"], "original")
+        self.assertEqual(drum_marks(plan, "auto"), [(7 * LEVEL_HOP, "original"), (42 * LEVEL_HOP, "original")])
 
     def test_pickup_and_custom_drums(self):
         for group, compound in [(3, False), (4, False), (2, True)]:

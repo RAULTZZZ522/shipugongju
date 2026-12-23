@@ -5,9 +5,13 @@ const descriptions = {
 };
 
 // Both sources use the AudioContext clock; guitar never restarts for a drum change.
-export class DrumPlayer {
+export class DrumPlayer extends EventTarget {
   constructor(onStart, onChange, clock) {
+    super();
     this.onStart = onStart;
+    this.pianoPart = byId("play-piano");
+    this.guitarPart = byId("play-guitar");
+    this.drumPart = byId("play-drums");
     this.onChange = onChange;
     this.clock = clock;
     this.mode = byId("drum-mode");
@@ -15,8 +19,34 @@ export class DrumPlayer {
     this.volume = byId("drum-volume");
     this.seek = byId("backing-position");
     this.status = byId("selection-guitar-status");
+    this.addEventListener("drumchange", () => this.drawDrums());
+    this.addEventListener("timeupdate", () => this.highlightBar());
     this.ticket = 0;
     this.clear();
+    for (const part of [this.pianoPart, this.guitarPart, this.drumPart]) {
+      part.onchange = () => {
+        if (![this.pianoPart, this.guitarPart, this.drumPart].some(input => input.checked)) {
+          part.checked = true;
+          this.status.textContent = "请至少保留一个声部。";
+          return;
+        }
+        this.status.textContent = "";
+        if (part === this.drumPart) {
+          this.describe();
+          this.onChange();
+          if (this.playing && part.checked && !this.drum) this.joinDrums();
+          else if (this.loading) this.start(this.preview);
+          else if (!part.checked) {
+            this.ticket++;
+            this.cancelSwitch();
+            this.stopDrum(this.drum);
+            this.drum = null;
+            this.activeSettings = null;
+          }
+        }
+        this.mix();
+      };
+    }
     this.mode.onchange = this.pattern.onchange = () => {
       this.describe();
       this.onChange();
@@ -25,7 +55,7 @@ export class DrumPlayer {
     };
     this.volume.oninput = () => {
       byId("drum-level").value = this.volume.value + "%";
-      if (this.gain) this.gain.gain.setTargetAtTime(+this.volume.value / 100, this.ctx.currentTime, 0.012);
+      this.mix();
       this.onChange();
     };
     byId("backing-play").onclick = () => {
@@ -43,14 +73,49 @@ export class DrumPlayer {
       this.resumeAfterSeek = resume;
       this.position = position;
       this.display();
+      this.dispatchEvent(new Event("seeking"));
     };
     this.seek.onchange = () => {
       if (this.resumeAfterSeek) this.start(false);
     };
   }
 
+  // Match the media interface used by score scrubbing and lyric highlighting.
+  get paused() { return !this.playing && !this.loading; }
+  get currentTime() { return this.now(); }
+  get duration() { return this.length; }
+  get ended() { return this.position >= this.length - 0.001 && this.paused; }
+  play() { return this.start(false); }
+  set currentTime(seconds) {
+    const resume = !this.paused;
+    this.pause();
+    this.position = Math.max(0, Math.min(seconds, this.length));
+    this.display();
+    if (resume) this.play();
+  }
+
+  mix() {
+    if (!this.ctx) return;
+    const piano = this.pianoPart.checked, guitar = this.guitarPart.checked, drums = this.drumPart.checked;
+    const level = drums ? +this.volume.value / 100 : 0;
+    const scale = piano && guitar && level ? 0.79 : 1;
+    const now = this.ctx.currentTime;
+    const set = (node, value) => {
+      node.gain.cancelScheduledValues(now);
+      if (this.playing) node.gain.setTargetAtTime(value, now, 0.01);
+      else node.gain.setValueAtTime(value, now);
+    };
+    set(this.pianoGain, piano ? (guitar ? 0.70 * scale : level ? 0.8 : 1) : 0);
+    set(this.guitarGain, guitar ? (piano ? 0.64 * scale : 1) : 0);
+    set(this.gain, level * scale);
+  }
+
+  get displayedDrums() {
+    return this.playing && this.drumPart.checked && this.activeSettings ? this.activeSettings : this.settings;
+  }
+
   get settings() {
-    return { mode: this.mode.value, pattern: this.pattern.value, volume: +this.volume.value };
+    return { mode: this.drumPart.checked ? this.mode.value : "off", pattern: this.pattern.value, volume: +this.volume.value };
   }
 
   load(result) {
@@ -59,24 +124,125 @@ export class DrumPlayer {
     this.bars = (result.chords || result).strums.map(([, a, b]) => [a / result.sample_rate, b / result.sample_rate]);
     this.length = this.bars.at(-1)[1];
     const settings = result.drum_settings;
-    this.mode.value = settings.mode === "original" && result.drum_mode !== "original" ? "auto" : settings.mode;
+    byId("piano-part").hidden = !result.score;
+    this.pianoPart.checked = Boolean(result.score);
+    this.guitarPart.checked = true;
+    this.drumPart.checked = settings.mode !== "off";
+    this.mode.value = settings.mode === "off" || (settings.mode === "original" && result.drum_mode !== "original")
+      ? "auto" : settings.mode;
+    this.pianoUrl = null;
     this.pattern.value = settings.pattern;
     this.volume.value = settings.volume;
     this.describe();
     this.display();
+    this.dispatchEvent(new Event("loadedmetadata"));
+  }
+
+  updateHarmony(result) {
+    // Keep the playhead, selected parts and any unsaved drum adjustments.
+    const spans = chart => (chart.chords || chart).strums;
+    const changed = spans(result).some(([name], i) => name !== spans(this.chart)[i]?.[0]);
+    if (changed) {
+      this.pause();
+      this.buffers.delete(this.chart.guitar_url);
+    }
+    this.chart = result;
   }
 
   describe() {
-    const mode = this.mode.value;
+    const mode = this.settings.mode;
+    byId("drum-controls").hidden = mode === "off";
     const recommendation = this.chart.drum_mode;
     this.mode.querySelector('[value="original"]').disabled = recommendation !== "original";
     byId("drum-pattern-field").hidden = mode !== "custom";
     this.volume.disabled = mode === "off";
     byId("drum-level").value = this.volume.value + "%";
-    const auto = { original: "自动推荐沿用原曲鼓声。", quiet: "本段拍点依据较少，自动推荐纯吉他。",
+    this.dispatchEvent(new Event("drumchange"));
+    const auto = { original: "自动推荐沿用原曲鼓声。", quiet: "本段拍点依据较少，自动不加鼓。可切换到自选鼓型。",
       auto: "自动推荐跟随选段的拍点和力度。" };
     byId("drum-description").textContent = { auto: auto[recommendation] || "播放时分析原音。",
       custom: descriptions[this.pattern.value], original: "保留原曲鼓声中的切分和停顿。", off: "" }[mode];
+  }
+
+  setMeasures(elements) {
+    this.elements = elements;
+    elements.forEach((bar, index) => {
+      const button = bar.querySelector(".chord-mix");
+      if (!button) return;
+      button.disabled = !this.bars[index];
+      button.setAttribute("aria-label", "合听第 " + (index + 1) + " 小节所选声部");
+      button.onclick = () => {
+        if (byId("backing-preview").disabled) return;
+        if (button.getAttribute("aria-pressed") === "true") this.pause();
+        else this.start(true, index);
+      };
+    });
+    this.drawDrums();
+  }
+
+  drawDrums() {
+    const chart = this.chart;
+    if (!chart || !this.elements) return;
+    const { mode, pattern } = this.displayedDrums;
+    const original = mode !== "custom" && chart.drum_mode === "original";
+    byId("drum-legend").hidden = mode === "off" || original;
+    byId("original-legend").hidden = mode === "off" || !original;
+    const hits = chart.drum_marks[mode === "custom" ? pattern : "auto"] || [];
+    let i = 0;
+    for (const [index, bar] of this.elements.entries()) {
+      bar.querySelector(".drum-lane")?.remove();
+      if (mode === "off" || !this.bars[index]) continue;
+      const [start, end] = this.bars[index];
+      const lane = document.createElement("div");
+      lane.className = "drum-lane";
+      const rail = document.createElement("span");
+      rail.className = "drum-rail";
+      lane.append(original ? "原鼓" : "鼓点", rail);
+      while (i < hits.length && hits[i][0] / chart.sample_rate < end) {
+        const [frame, kit] = hits[i++];
+        const t = frame / chart.sample_rate;
+        if (t < start) continue;
+        const dot = document.createElement("i");
+        dot.className = kit;
+        dot.style.left = (100 * (t - start) / (end - start)) + "%";
+        dot.title = { kick: "底鼓", snare: "军鼓", hat: "踩镲", original: "原鼓重音" }[kit];
+        rail.append(dot);
+      }
+      if (!rail.childElementCount) rail.textContent = !chart.drum_mode && mode === "auto" ? "播放时分析" : "—";
+      bar.append(lane);
+    }
+    this.highlightBar();
+  }
+
+  highlightBar() {
+    if (!this.elements || !this.chart) return;
+    const time = this.currentTime;
+    const span = this.barAt(time);
+    const bar = this.elements[this.bars.indexOf(span)];
+    if (this.currentBar !== bar) {
+      this.currentBar?.removeAttribute("data-current");
+      this.currentBar?.querySelector(".chord-mix")?.setAttribute("aria-pressed", "false");
+      this.currentBar = bar;
+    }
+    if (!bar) return;
+    bar.toggleAttribute("data-current", !this.paused);
+    bar.querySelector(".chord-mix")?.setAttribute("aria-pressed", String(this.preview && !this.paused));
+    bar.style.setProperty("--bar-progress", Math.min(100, 100 * (time - span[0]) / (span[1] - span[0])) + "%");
+  }
+
+  async joinDrums() {
+    const ticket = ++this.ticket;
+    this.activeSettings = this.settings;
+    this.dispatchEvent(new Event("drumchange"));
+    this.status.textContent = "正在加入鼓点…";
+    try {
+      const buffer = await this.drumBuffer();
+      if (ticket !== this.ticket) return;
+      this.drum = this.startDrum(buffer, this.ctx.currentTime, this.now());
+      this.status.textContent = buffer ? "" : "这段没有自动鼓点，可选自选鼓型。";
+    } catch (error) {
+      if (ticket === this.ticket) this.status.textContent = error.message;
+    }
   }
 
   now() {
@@ -90,6 +256,7 @@ export class DrumPlayer {
   display() {
     const time = this.now();
     this.seek.max = this.length;
+    this.dispatchEvent(new Event("timeupdate"));
     this.seek.value = time;
     byId("backing-time").value = this.clock(time) + " / " + this.clock(this.length);
     byId("backing-play").textContent = (this.playing || this.loading) && !this.preview ? "暂停" : "播放整段";
@@ -104,6 +271,10 @@ export class DrumPlayer {
     this.chart = null;
     this.position = 0;
     this.length = 0;
+    this.bars = [];
+    this.elements = null;
+    this.currentBar = null;
+    this.dispatchEvent(new Event("emptied"));
   }
 
   pause() {
@@ -118,19 +289,31 @@ export class DrumPlayer {
       this.guitar.disconnect();
       this.guitar = null;
     }
+    if (this.piano) {
+      this.piano.onended = null;
+      this.piano.stop();
+      this.piano.disconnect();
+      this.piano = null;
+    }
     this.cancelSwitch();
     this.stopDrum(this.drum);
     this.drum = null;
     this.status.textContent = "";
-    if (this.chart) this.display();
+    if (this.chart) {
+      if (this.activeSettings && (this.settings.mode !== this.activeSettings.mode ||
+          this.settings.pattern !== this.activeSettings.pattern)) this.dispatchEvent(new Event("drumchange"));
+      this.activeSettings = null;
+      this.display();
+      this.dispatchEvent(new Event("pause"));
+    }
   }
 
-  async buffer(url) {
-    const cache = this.buffers;
+  async buffer(url, cache = this.buffers) {
     if (!cache.has(url)) {
-      // Only the guitar and the last two drum tracks need to stay decoded.
-      if (cache.size >= 3) {
-        const stale = [...cache.keys()].find(key => key !== this.chart.guitar_url);
+      // Audition clips have their own small cache so they never evict a full drum track.
+      const limit = cache === this.buffers ? (this.pianoUrl ? 4 : 3) : 6;
+      if (cache.size >= limit) {
+        const stale = [...cache.keys()].find(key => key !== this.chart.guitar_url && key !== this.pianoUrl);
         if (stale) cache.delete(stale);
       }
       const load = async () => {
@@ -154,15 +337,21 @@ export class DrumPlayer {
     const chart = this.chart;
     const { mode, pattern } = this.settings;
     if (mode === "off") return null;
-    if (!chart.drum_mode && chart.original_url) {
-      const response = await fetch("/api/selection/chords/" + chart.id + "?drums=1", { signal: this.requests.signal });
+    const needPlan = mode === "custom" ? !chart.drum_marks[pattern] : !chart.drum_mode;
+    if (needPlan && chart.original_url) {
+      const info = chart.score ? "/api/jobs/" + chart.id + "/drums" : "/api/selection/chords/" + chart.id + "?drums=1";
+      const response = await fetch(info, { signal: this.requests.signal });
       if (!response.ok) throw Error("无法恢复原鼓信息，请重试。");
-      chart.drum_mode = (await response.json()).drum_mode;
+      const result = await response.json();
+      chart.drum_mode = result.drum_mode;
+      if (chart.score) chart.drum_marks.auto = result.marks;
+      else chart.drum_marks = result.drum_marks;
       if (chart !== this.chart) return null;
       this.describe();
+      this.dispatchEvent(new Event("drumready"));
     }
     if (mode === "auto" && chart.drum_mode === "quiet") return null;
-    const url = new URL(chart.guitar_url, location.href);
+    const url = new URL(chart.drum_url || chart.guitar_url, location.href);
     url.pathname = url.pathname.replace(/guitar\.wav$/, "drums.wav");
     url.searchParams.set("choice", mode === "custom" ? pattern : mode);
     return this.buffer(url.href);
@@ -190,45 +379,63 @@ export class DrumPlayer {
     drum.gate.disconnect();
   }
 
-  async start(preview) {
+  resumeContext() {
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      this.gain = this.ctx.createGain();
+      this.pianoGain = this.ctx.createGain();
+      this.guitarGain = this.ctx.createGain();
+      for (const gain of [this.gain, this.pianoGain, this.guitarGain]) gain.connect(this.ctx.destination);
+    }
+    return this.ctx.resume();
+  }
+
+  async start(preview, barIndex = null) {
     if (!this.chart) return;
     this.pause();
     if (this.position >= this.length - 0.001) this.position = 0;
+    if (barIndex !== null) this.position = this.bars[barIndex][0];
     this.preview = preview;
     this.loading = true;
     const ticket = this.ticket;
     this.onStart();
+    this.dispatchEvent(new Event("play"));
     this.display();
-    this.status.textContent = "正在准备伴奏…";
+    this.status.textContent = this.chart.score && !this.chart.drum_mode && this.settings.mode === "auto"
+      ? "首次分析旧谱鼓声，可能需要一些时间。选自选鼓型可直接试听。" : "正在准备播放…";
     try {
-      if (!this.ctx) {
-        this.ctx = new AudioContext();
-        this.gain = this.ctx.createGain();
-        this.gain.connect(this.ctx.destination);
-      }
-      await this.ctx.resume();
+      await this.resumeContext();
       if (ticket !== this.ticket) return;
       let warning = "";
-      const [guitar, percussion] = await Promise.all([this.buffer(this.chart.guitar_url), this.drumBuffer().catch(() => {
-        warning = "鼓声暂时无法载入，先播放纯吉他。";
-        return null;
-      })]);
+      const [guitar, piano, percussion] = await Promise.all([
+        this.buffer(this.chart.guitar_url), this.pianoUrl ? this.buffer(this.pianoUrl) : null,
+        this.drumBuffer().catch(() => {
+          warning = "鼓声暂时无法载入，可切换到自选鼓型。";
+          return null;
+        }),
+      ]);
       if (ticket !== this.ticket) return;
-      this.length = guitar.duration;
+      this.length = Math.max(guitar.duration, piano?.duration || 0);
+      if (!percussion && !this.guitarPart.checked && !this.pianoPart.checked) {
+        throw Error(warning || "这段没有自动鼓点，请选择自选鼓型。");
+      }
       const bar = this.barAt(this.position);
       const offset = preview ? bar[0] : this.position;
       this.previewStart = this.position;
       this.end = preview ? bar[1] : this.length;
       const when = this.ctx.currentTime;
       this.origin = when - offset;
-      this.gain.gain.cancelScheduledValues(when);
-      this.gain.gain.setValueAtTime(+this.volume.value / 100, when);
+      this.mix();
+      this.activeSettings = this.settings;
       this.drum = this.startDrum(percussion, when, offset);
-      this.guitar = this.source(guitar, this.ctx.destination, when, offset, this.end);
-      this.guitar.onended = () => this.pause();
+      if (offset < guitar.duration) this.guitar = this.source(guitar, this.guitarGain, when, offset, this.end);
+      if (piano && offset < piano.duration) this.piano = this.source(piano, this.pianoGain, when, offset, this.end);
+      const last = (piano?.duration || 0) > guitar.duration ? this.piano : this.guitar;
+      last.onended = () => this.pause();
       this.playing = true;
       this.loading = false;
       this.status.textContent = warning;
+      this.dispatchEvent(new Event("playing"));
       let nextUpdate = 0;
       const tick = (timestamp = 0) => {
         if (!this.playing) return;
@@ -251,7 +458,9 @@ export class DrumPlayer {
     if (!this.pending || this.ctx.currentTime < this.pending.when) return;
     this.stopDrum(this.drum);
     this.drum = this.pending.drum;
+    this.activeSettings = this.pending.settings;
     this.pending = null;
+    this.dispatchEvent(new Event("drumchange"));
     this.status.textContent = "";
   }
 
@@ -282,7 +491,7 @@ export class DrumPlayer {
       const when = this.origin + bar[0];
       const drum = this.startDrum(buffer, when, bar[0]);
       this.drum?.gate.gain.setValueAtTime(0, when);
-      this.pending = { drum, when };
+      this.pending = { drum, when, settings: this.settings };
     } catch (error) {
       if (ticket === this.ticket) this.status.textContent = error.message || "鼓轨载入失败。";
     }

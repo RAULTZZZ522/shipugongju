@@ -103,7 +103,7 @@ def number_token(
     )
 
 
-def measure_heading(measure: dict, *, audition: bool = False, mix_url: str | None = None) -> str:
+def measure_heading(measure: dict, *, audition: bool = False, ensemble: bool = False, mix_url: str | None = None) -> str:
     label = f'第 {measure["number"]} 小节'
     if measure.get("partial_start") or measure.get("partial_end"):
         label += " · 片段小节"
@@ -115,7 +115,11 @@ def measure_heading(measure: dict, *, audition: bool = False, mix_url: str | Non
             f'<button class="chord-preview" type="button" aria-pressed="false" aria-label="{title}" '
             f'data-chord-audio="/media/chord.wav?symbol={quote(symbol)}">{name}</button>'
         )
-    if mix_url:
+    if ensemble:
+        name += '<button class="chord-preview chord-mix" type="button" aria-pressed="false">合听</button>'
+        name += (f'<button class="chord-preview chord-change" type="button" aria-haspopup="dialog" '
+                 f'aria-label="第 {measure["number"]} 小节换和弦">换和弦</button>')
+    elif mix_url:
         title = f'合听第 {measure["number"]} 小节的旋律和和弦'
         name += (
             f'<button class="chord-preview chord-mix" type="button" aria-pressed="false" aria-label="{title}" '
@@ -137,7 +141,7 @@ def render_measure(
                                        time_at_tick=time_at_tick))
             start += ticks
 
-    heading = measure_heading(measure, audition=interactive, mix_url=mix_url)
+    heading = measure_heading(measure, audition=interactive, ensemble=interactive and not mix_url, mix_url=mix_url)
     return f'<div class="measure">{heading}<div class="symbols">{"".join(tokens)}</div></div>'
 
 

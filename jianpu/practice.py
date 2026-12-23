@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from bisect import bisect_right
@@ -15,7 +16,7 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from .chords import CHORD_ALGORITHM_VERSION, chord_chart, measure_chord, measure_strums, score_harmony, with_harmony
+from .chords import CHORD_ALGORITHM_VERSION, chord_chart, measure_chord, measure_strums, replace_chord, score_harmony, with_harmony
 from .guitar import guitar_accompaniment, mix_with_piano
 from .history import HistoryConflict, HistoryError, PracticeHistory, SavedPractice
 from .notation import numbered_pitch
@@ -71,6 +72,10 @@ class ScorePractice:
         self.id = practice_id
         self.score = saved.score if saved else json.loads((self.score_dir / "score.json").read_text(encoding="utf-8"))
         self.initial_harmony = self.score.get("chord_algorithm_version")
+        self.initial_chords = (
+            [measure_chord(bar) for bar in self.score["measures"]]
+            if not saved and self.initial_harmony == CHORD_ALGORITHM_VERSION else None
+        )
         self.harmony_checked = self.initial_harmony == CHORD_ALGORITHM_VERSION
         self.version = saved.version if saved else 0
         self.audio_versions = [(self.version, self.score["events"])]
@@ -84,6 +89,7 @@ class ScorePractice:
         self.deleted = False
         self.lock = Lock()
         self.chord_lock = Lock()
+        self.drum_lock = Lock()
         self.backing_lock = Lock()
         self.lyrics_lock = Lock()
         self.analyze_accompaniment = analyze_accompaniment
@@ -93,7 +99,9 @@ class ScorePractice:
         last = self.undo_stack[-1] if self.undo_stack else None
         undo_label = None
         if last is not None:
-            undo_label = ("撤回歌词移动" if isinstance(last, dict) and "lyric_id" in last else
+            undo_label = ("撤回换和弦" if isinstance(last, dict) and "chord" in last else
+                          "撤回歌词修改" if isinstance(last, dict) and "lyric_text" in last else
+                          "撤回歌词移动" if isinstance(last, dict) and "lyric_id" in last else
                           "撤回歌词识别" if isinstance(last, dict) else "撤回改音")
         return PracticeSnapshot(
             self.score, self.version, bool(self.undo_stack), self.saved_version, self.save_error,
@@ -137,6 +145,16 @@ class ScorePractice:
                 self._save()
                 return self.snapshot()
 
+    def update_drums(self, *, plan: dict | None = None, settings: dict | None = None) -> PracticeSnapshot:
+        # Merge against the latest score, preserving any intervening lyric or pitch edits.
+        with self.lock:
+            self._check_available()
+            changes = {"drum_plan": plan} if plan is not None else {"drum_settings": settings}
+            self.score = {**self.score, **changes}
+            self.chords_dirty = True
+            self._save()
+            return self.snapshot()
+
     def identify_lyrics(
         self, *, chinese: bool = False, read_vocals: Callable[[], np.ndarray] | None = None,
     ) -> PracticeSnapshot:
@@ -156,7 +174,7 @@ class ScorePractice:
             with self.lock:
                 self._check_available()
                 if self.lyrics is not current.lyrics:
-                    raise EditConflict("歌词位置已修改。请重新打开谱面后再识别。")
+                    raise EditConflict("歌词已修改。请重新打开谱面后再识别。")
                 if current.lyrics is not None:
                     self.undo_stack.append({"lyrics": current.lyrics})
                     self.version += 1
@@ -209,7 +227,7 @@ class ScorePractice:
     def audio_path(self, version: int, mode: str = "score") -> Path:
         return self.score_dir / (f"{mode}-{version}.wav" if version else f"{mode}.wav")
 
-    def _move_lyric(self, lyric_id: int, *, step: int = 0, restore_to: str | None = None) -> None:
+    def _lyric_unit(self, lyric_id: int | None) -> tuple[int, str, str, dict]:
         from .lyrics import placed_syllables
 
         if self.lyrics is None or type(lyric_id) is not int:
@@ -217,7 +235,36 @@ class ScorePractice:
         unit = next((unit for unit in placed_syllables(self.lyrics) if unit[0] == lyric_id), None)
         if unit is None:
             raise PracticeError("找不到这个字，请重新选择。")
-        _, original, current, _ = unit
+        return unit
+
+    def _change_lyric(self, lyric_id: int | None, text: str | None, *, undo: bool = False) -> bool:
+        index, _, _, syllable = self._lyric_unit(lyric_id)
+        key = str(index)
+        original = syllable["text"]
+        corrections = self.lyrics.get("corrections", {}).copy()
+        if not undo:
+            if not isinstance(text, str) or not text.strip():
+                raise PracticeError("请输入修改后的歌词。")
+            text = text.strip()
+            if len(text) > 32 or not text.isprintable():
+                raise PracticeError("请填写一行歌词，最多 32 个字符。")
+            if text == corrections.get(key, original):
+                return False
+            self.undo_stack.append({"lyric_id": index, "lyric_text": corrections.get(key)})
+        if text is None or text == original:
+            corrections.pop(key, None)
+        else:
+            corrections[key] = text
+        self.lyrics = self.lyrics.copy()
+        if corrections:
+            self.lyrics["corrections"] = corrections
+        else:
+            self.lyrics.pop("corrections", None)
+        self.lyrics_dirty = True
+        return True
+
+    def _move_lyric(self, lyric_id: int, *, step: int = 0, restore_to: str | None = None) -> None:
+        _, original, current, _ = self._lyric_unit(lyric_id)
         notes = [event["id"] for event in self.score["events"] if event["kind"] == "note"]
         if current not in notes:
             raise PracticeError("这个字所在的音符已失效。")
@@ -237,17 +284,23 @@ class ScorePractice:
         self.lyrics = {**self.lyrics, "placements": placements}
         self.lyrics_dirty = True
 
-    def edit(self, version: int, action: str, note_id: str | None = None, lyric_id: int | None = None) -> PracticeSnapshot:
+    def edit(self, version: int, action: str, note_id: str | None = None, lyric_id: int | None = None,
+             *, number: int | None = None, symbol: str | None = None,
+             lyric_text: str | None = None) -> PracticeSnapshot:
         with self.lock:
             self._check_available()
             if type(version) is not int or version != self.version:
-                raise EditConflict("谱面已更新。请确认当前音符或歌词位置后再操作。")
+                raise EditConflict("谱面已更新。请确认当前音符或歌词后再操作。")
             if action == "undo":
                 if not self.undo_stack:
                     raise PracticeError("暂无可以撤回的修改。")
                 last = self.undo_stack[-1]
                 if isinstance(last, dict):
-                    if "lyrics" in last:
+                    if "chord" in last:
+                        self.score = replace_chord(self.score, last["number"], last["chord"])
+                    elif "lyric_text" in last:
+                        self._change_lyric(last["lyric_id"], last["lyric_text"], undo=True)
+                    elif "lyrics" in last:
                         self.lyrics = last["lyrics"]
                         self.lyrics_dirty = True
                     else:
@@ -255,12 +308,22 @@ class ScorePractice:
                 else:
                     self._edit_pitch(last[0], restore_to=last[1])
                 self.undo_stack.pop()
+            elif action == "chord":
+                updated = replace_chord(self.score, number, symbol)
+                if updated is self.score:
+                    return self.snapshot()
+                previous = measure_chord(self.score["measures"][number - 1])
+                self.undo_stack.append({"number": number, "chord": previous})
+                self.score = updated
+            elif action == "lyric-text":
+                if not self._change_lyric(lyric_id, lyric_text):
+                    return self.snapshot()
             elif action in ("lyric-prev", "lyric-next"):
                 self._move_lyric(lyric_id, step=-1 if action == "lyric-prev" else 1)
             elif action in ("raise", "lower"):
                 self._edit_pitch(note_id, step=1 if action == "raise" else -1)
             else:
-                raise PracticeError("请选择改音、移动歌词或撤回。")
+                raise PracticeError("请选择改音、换和弦、修改歌词或撤回。")
             self.version += 1
             self._save()
             return self.snapshot()
@@ -298,7 +361,10 @@ class ScorePractice:
         if arrangement == "piano":
             return piano
         score = self.score_with_chords().score
-        backing_name = "guitar" if score.get("chord_algorithm_version") == self.initial_harmony else CHORD_ALGORITHM_VERSION
+        symbols = [measure_chord(bar) for bar in score["measures"]]
+        # The pre-rendered guitar.wav belongs to the initially generated chart only.
+        signature = hashlib.sha256(" ".join(symbols).encode()).hexdigest()[:24]
+        backing_name = "guitar" if symbols == self.initial_chords else f"guitar-{signature}"
         with self.backing_lock:
             guitar = cached_wav(self.score_dir / f"{backing_name}.wav", lambda: score_guitar(score))
             if arrangement == "guitar":

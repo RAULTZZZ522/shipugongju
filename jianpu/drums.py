@@ -107,6 +107,40 @@ def custom_grid(levels, origin, first, last, beats, strums):
     return {"group": beats.group, "compound": beats.compound, "pulses": pulses}
 
 
+def score_beats(score: dict, first: int) -> SongBeats:
+    """Re-use printed beat positions, even if a saved excerpt starts mid-bar."""
+    grid, meter = score["grid"], score["meter"]
+    compound = meter["denominator"] == 8
+    group = 2 if compound else meter["numerator"]
+    pulse = grid.get("pulse_ticks", grid["ticks_per_quarter"] * (3 if compound else 2) // 2)
+    period = pulse * grid["seconds_per_tick"]
+    if grid.get("beat_times_s"):
+        times = grid["beat_times_s"]
+        tick = grid["first_beat_tick"]
+    else:
+        tick = grid["start_tick"] // pulse * pulse
+        times = [(t - grid["start_tick"]) * grid["seconds_per_tick"]
+                 for t in range(tick, grid["end_tick"] + pulse, pulse)]
+    confidence = score["tempo"].get("pulse_agreement", 0)
+    return SongBeats(tuple(first / SAMPLE_RATE + t for t in times), (not score["tempo"]["uncertain"],) * len(times),
+                     period, group, -(tick // pulse) % group, confidence, 0, meter["uncertain"], compound=compound)
+
+
+def score_grid(score: dict, strums: list) -> dict:
+    """Allow manual patterns immediately on old scores without loading separation models."""
+    frames = strums[-1][2]
+    levels = np.ones(((frames + LEVEL_HOP - 1) // LEVEL_HOP, 3), dtype=np.float32)
+    return custom_grid(levels, 0, 0, frames, score_beats(score, 0), strums)
+
+
+def drum_marks(plan: dict, choice: str) -> list:
+    if choice in PATTERNS:
+        plan = custom_plan(plan["grid"], choice)
+    if plan.get("mode") == "original":
+        return [(frame, "original") for frame in plan.get("accents", ())]
+    return [(frame, piece) for frame, piece, _ in plan.get("hits", ())]
+
+
 def custom_plan(grid, pattern):
     hits = []
     for beat, following, phase, left, right, velocity in grid["pulses"]:
@@ -132,7 +166,12 @@ def drum_plan(levels: np.ndarray, origin: int, first: int, last: int, beats: Son
     if has_recorded_drums(levels[start:stop]) or (
         len(before) and len(after) and has_recorded_drums(before) and has_recorded_drums(after)
     ):
-        return {"mode": "original", "grid": grid}
+        # Show accents of the isolated recording, without guessing which drum was hit.
+        envelope = levels[start:stop, 1]
+        peaks, _ = signal.find_peaks(np.pad(envelope, 1), distance=4,
+                                     prominence=max(0.0008, float(envelope.max()) * 0.045))
+        accents = [int((i - 1 + start) * LEVEL_HOP + origin - first) for i in peaks]
+        return {"mode": "original", "grid": grid, "accents": [max(0, t) for t in accents]}
 
     origin += left * LEVEL_HOP
     levels = levels[left:right]

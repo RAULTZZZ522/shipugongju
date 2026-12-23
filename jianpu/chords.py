@@ -240,6 +240,33 @@ def measure_chord(measure: dict) -> str:
     return chords[0]
 
 
+def replace_chord(chart: dict, number: int, symbol: str) -> dict:
+    """Change just the harmony, keeping printed bars and recorded times intact."""
+    if not isinstance(symbol, str) or symbol not in NAMES:
+        raise ChordError("请从列表中选择一个和弦。")
+    bars = chart["measures"].copy()
+    if type(number) is not int or not 1 <= number <= len(bars) or bars[number - 1]["number"] != number:
+        raise ChordError("找不到这个小节，请重新打开谱面。")
+    index = number - 1
+    bar = bars[index]
+    current = measure_chord(bar)
+    if current == symbol:
+        return chart
+    updated = {**bar, "chords": [symbol]}
+    original = updated.pop("detected_chord", current)
+    if symbol != original:
+        updated["detected_chord"] = original
+    bars[index] = updated
+    result = {**chart, "measures": bars}
+    if "strums" in chart:
+        spans = chart["strums"].copy()
+        if len(spans) != len(bars) or spans[index][0] != current:
+            raise ChordError("小节与伴奏不一致，请重新打开练习。")
+        spans[index] = [symbol, *spans[index][1:]]
+        result["strums"] = spans
+    return result
+
+
 def measure_strums(measure: dict, frame_at_tick: Callable[[int], int]) -> list[tuple[str, int, int]]:
     """Use the same chord for the entire (possibly partial) measure."""
     left, right = (frame_at_tick(measure[key]) for key in ("start_tick", "end_tick"))
@@ -400,5 +427,7 @@ def score_harmony(score: dict, original: Path | None, analyze: Callable[[dict], 
 def with_harmony(score: dict, chart: dict) -> dict:
     measures = [{**{k: v for k, v in bar.items() if k != "chord_change_tick"}, **entry}
                 for bar, entry in zip(score["measures"], chart["measures"], strict=True)]
+    if "drum_plan" in chart:
+        score = {**score, "drum_plan": chart["drum_plan"]}
     return {**score, "measures": measures, "chord_algorithm_version": chart["algorithm_version"],
             "chord_basis": chart["basis"]}

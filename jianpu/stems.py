@@ -65,7 +65,7 @@ class StemCache:
         if key in self.windows:
             self.windows.move_to_end(key)
 
-    def load(self, path: Path, first: int, last: int, *, mix: np.ndarray | None = None) -> Stems:
+    def load(self, path: Path, first: int, last: int, *, mix: np.ndarray | None = None, progress=None) -> Stems:
         key = self.key(path, first, last)
         if key in self.windows:
             self.windows.move_to_end(key)
@@ -77,7 +77,7 @@ class StemCache:
         started = perf_counter()
         self.runs += 1
         try:
-            stems = Stems(*pipeline.separate_stems(mix, SOURCES))
+            stems = Stems(*pipeline.separate_stems(mix, SOURCES, progress=progress))
         finally:
             self.seconds += perf_counter() - started
         for track in stems:
