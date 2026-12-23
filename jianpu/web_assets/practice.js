@@ -325,10 +325,7 @@ export class ScorePractice {
           element.toggleAttribute("data-check", syllable.uncertain);
           if (syllable.original_text) element.dataset.originalText = syllable.original_text;
           element.setAttribute("aria-controls", "lyric-correction");
-          element.title = "修改“" + syllable.text + "”" +
-            (syllable.original_text ? " · 原词“" + syllable.original_text + "”" : "") + (syllable.moved ? " · 已手动移动" : "") +
-            (hasTime ? " · 原歌 " + this.clock(start) : "") +
-            (syllable.uncertain ? " · 建议听原唱核对" : "");
+          element.setAttribute("aria-label", "修改歌词 " + syllable.text);
           if (line.lastChild && !(/\p{Script=Han}$/u.test(line.lastChild.textContent) &&
               /^\p{Script=Han}/u.test(syllable.text))) line.append(" ");
           line.append(element);
