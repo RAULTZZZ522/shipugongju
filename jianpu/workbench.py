@@ -462,6 +462,9 @@ class Workbench:
     def selection_percussion(self, practice_id: str, choice: str, saved: bool) -> Path | None:
         if choice not in ("auto", "original", *PATTERNS):
             raise InputError("请选择可用的配鼓方式。")
+        if choice == "original":
+            excerpt = self.selection_excerpt(practice_id)
+            return self.percussion(practice_id, excerpt, {}, choice) if excerpt else None
         if saved:
             response = self.chord_practice_response(practice_id, drums=True, grid=choice in PATTERNS)
             chart = response.get("chords") if response else None
@@ -483,6 +486,8 @@ class Workbench:
         score = practice.score_with_chords().score
         segment = score["segment"]
         excerpt = self.practice_excerpt(practice.id, practice.original, segment["start_s"], segment["end_s"])
+        if choice == "original":
+            return self.percussion(practice.id, excerpt, {}, choice)
         plan = score.get("drum_plan")
         if not plan:
             spans = score_strums(score)
@@ -503,9 +508,10 @@ class Workbench:
 
     def percussion(self, practice_id: str, excerpt: AudioExcerpt, plan: dict, choice: str) -> Path:
         kind = plan["mode"] if choice == "auto" else choice
-        if kind == "original" and plan["mode"] != "original":
-            raise InputError("这段没有检测到原曲鼓声，可以选择自选鼓型。")
-        digest = hashlib.sha256(json.dumps([practice_id, kind, plan]).encode("ascii")).hexdigest()
+        # The automatic recommendation is not an availability check. Manual
+        # playback can always request the isolated drum stem, including breaks.
+        key = [practice_id, kind] if kind == "original" else [practice_id, kind, plan]
+        digest = hashlib.sha256(json.dumps(key).encode("ascii")).hexdigest()
         path = self.root / f"drums-{digest}.wav"
         if path.is_file():
             return path
@@ -514,7 +520,11 @@ class Workbench:
             def render(analysis):
                 return cached_wav(path, lambda: backing_drum_level(
                     analysis.separated_clip(excerpt.first, excerpt.last, source="drums")))
-            return self.audio_operation("准备原鼓", excerpt, render)
+            try:
+                return self.audio_operation("准备原鼓", excerpt, render)
+            except (OSError, RuntimeError, ImportError, TranscriptionError) as error:
+                LOGGER.warning("无法恢复原鼓", exc_info=True)
+                raise PracticeError("无法提取原鼓，请检查原音和分轨模型，或切换到自选鼓型。") from error
 
         # Manual patterns need no separation. Keep them responsive during legacy analysis.
         with self.drum_render_lock:

@@ -145,8 +145,15 @@
             <option value="custom">自选鼓型</option>
           </select></label>
           <label id="drum-pattern-field" hidden>鼓型<select id="drum-pattern">
-            <option value="gentle">轻轻打拍</option><option value="pop">流行基础</option>
-            <option value="half_time">舒缓半拍</option><option value="driving">律动推进</option>
+            <optgroup label="基础伴奏">
+              <option value="gentle">轻轻打拍</option><option value="pop">流行基础</option>
+              <option value="half_time">舒缓半拍</option><option value="driving">律动推进</option>
+            </optgroup>
+            <optgroup label="风格节奏">
+              <option value="rock">经典摇滚</option><option value="dance">四拍舞曲</option>
+              <option value="shuffle">蓝调摇摆</option><option value="funk">放克切分</option>
+              <option value="bossa">波萨诺瓦</option><option value="hiphop">嘻哈碎镲</option>
+            </optgroup>
           </select></label>
           <label>鼓声音量 <output id="drum-level"></output>
             <input aria-label="鼓声音量" id="drum-volume" type="range" min="0" max="100" step="1">

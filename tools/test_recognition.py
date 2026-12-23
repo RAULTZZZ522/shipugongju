@@ -2,16 +2,21 @@
 
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
+import soundfile as sf
 
-from jianpu.drums import LEVEL_HOP, PATTERNS, custom_grid, custom_plan, drum_marks, drum_plan, score_grid
+from jianpu.drums import LEVEL_HOP, PATTERNS, custom_grid, custom_plan, drum_marks, drum_plan, render_drums, score_grid
 from jianpu.score import score_strums
 from jianpu.melody import Note
 from jianpu.notation import build_score
 from jianpu.pipeline import SAMPLE_RATE, pitch_signal
 from jianpu.pitch_tracking import FRAME_S, check_pitch_centers, smooth_vocal_turns, split_repeated_note, vocal_onset
 from jianpu.song_rhythm import SongBeats, compound_pulse, meter_evidence, stabilize_beats
+from jianpu.workbench import AudioExcerpt, Workbench
 from tools.compare_melody import compare
 
 
@@ -148,11 +153,58 @@ class RhythmTests(unittest.TestCase):
                 self.assertTrue(all(0 <= t < last - first for t, _, _ in hits))
                 kicks = [t for t, kit, _ in hits if kit == "kick"]
                 self.assertIn(SAMPLE_RATE // 4, kicks)
-                # Driving has a pickup on the last subdivision of the preceding bar.
-                if style == "driving":
-                    self.assertEqual(kicks[0], SAMPLE_RATE // 12 if compound else 0)
-                else:
-                    self.assertEqual(kicks[0], SAMPLE_RATE // 4)
+                # Preserve an anticipated kick when the excerpt begins mid-pulse.
+                expected = SAMPLE_RATE // 4
+                if style == "driving" or (style == "funk" and group == 2):
+                    expected = SAMPLE_RATE // 12 if compound else 0
+                elif style == "bossa":
+                    expected = SAMPLE_RATE // 6 if compound else (SAMPLE_RATE + 7) // 8
+                self.assertEqual(kicks[0], expected)
+
+    def test_presets_are_distinct_and_render_in_time(self):
+        step = SAMPLE_RATE // 2
+        grid = {"group": 4, "compound": False, "pulses": [
+            (i * step, (i + 1) * step, i, i * step, (i + 1) * step, 1) for i in range(4)
+        ]}
+        arrangements = set()
+        for pattern in PATTERNS:
+            with self.subTest(pattern=pattern):
+                marks = drum_marks({"grid": grid}, pattern)
+                self.assertEqual(marks, sorted(marks, key=lambda hit: hit[0]))
+                self.assertNotIn(tuple(marks), arrangements)
+                arrangements.add(tuple(marks))
+                audio = render_drums(custom_plan(grid, pattern), step * 4)
+                self.assertEqual(audio.shape, (step * 4, 1))
+                self.assertTrue(np.isfinite(audio).all())
+                self.assertGreater(np.max(np.abs(audio)), 0.1)
+        dance = drum_marks({"grid": grid}, "dance")
+        self.assertEqual([t for t, kit in dance if kit == "kick"], [i * step for i in range(4)])
+        self.assertIn((2 * step // 3, "hat"), drum_marks({"grid": grid}, "shuffle"))
+        self.assertIn((0, "rim"), drum_marks({"grid": grid}, "bossa"))
+
+    def test_explicit_original_recovers_deleted_cache_without_changing_auto(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench = Workbench(root)
+            try:
+                excerpt = AudioExcerpt(root / "recording.wav", 6000, 1000, 5000)
+                plan = {"mode": "auto", "hits": [(0, "kick", 0.9)]}
+                with patch.object(bench, "audio_analysis") as analyze:
+                    stem = analyze.return_value.separated_clip
+                    stem.return_value = np.full((4000, 2), 0.1, dtype=np.float32)
+                    auto = bench.percussion("demo", excerpt, plan, "auto")
+                    stem.assert_not_called()
+                    original = bench.percussion("demo", excerpt, plan, "original")
+                    self.assertNotEqual(auto, original)
+                    self.assertEqual(sf.info(original).frames, 4000)
+                    stem.assert_called_once_with(1000, 5000, source="drums")
+                    original.unlink()
+                    restored = bench.percussion("demo", excerpt, plan, "original")
+                    self.assertTrue(restored.is_file())
+                    self.assertEqual(stem.call_count, 2)
+                    self.assertEqual(plan["mode"], "auto")
+            finally:
+                bench.close()
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from .stems import Stems
 
 
 LEVEL_HOP = SAMPLE_RATE // 50
-PATTERNS = ("gentle", "pop", "half_time", "driving")
+PATTERNS = ("gentle", "pop", "half_time", "driving", "rock", "dance", "shuffle", "funk", "bossa", "hiphop")
 DEFAULT_SETTINGS = {"mode": "auto", "pattern": "pop", "volume": 100}
 
 
@@ -63,10 +63,81 @@ def _pattern(style: str, phase: int, group: int, compound: bool, supported: bool
         elif phase == (1 if group == 2 else 2):
             yield 0, "snare", 0.56
         return
+    backbeat = phase in {2: (1,), 3: (2,), 4: (1, 3)}[group]
+    # Keep the last eighth of each dotted beat on its triplet subdivision.
+    off = 2 / 3 if compound else 0.5
+    late = 5 / 6 if compound else 0.75
+    if style == "rock":
+        yield 0, "hat", 0.48
+        if backbeat:
+            yield 0, "snare", 0.84
+        elif phase == 0 or group == 4:
+            yield 0, "kick", 0.86
+        if compound:
+            yield 1 / 3, "hat", 0.24
+        yield off, "hat", 0.33
+        if phase == 0:
+            yield off, "kick", 0.62
+        return
+    if style == "dance":
+        yield 0, "kick", 0.79
+        if backbeat:
+            yield 0, "snare", 0.58
+        yield off, "hat", 0.72
+        return
+    if style == "shuffle":
+        yield 0, "hat", 0.47
+        yield 0, "snare" if backbeat else "kick", 0.58
+        if not backbeat:
+            yield 1 / 3, "snare", 0.13
+        yield 2 / 3, "hat", 0.34
+        return
+    if style == "funk":
+        yield 0, "hat", 0.46
+        if phase == 0:
+            yield 0, "kick", 0.76
+        elif backbeat:
+            yield 0, "snare", 0.70
+        yield off / 2, "hat", 0.18
+        if phase == 2 and group == 4:
+            yield off / 2, "kick", 0.63
+        yield off, "hat", 0.36
+        if phase == 1:
+            yield off, "kick", 0.60
+        yield late, "kick" if phase == 0 else "snare", 0.54 if phase == 0 else 0.18
+        return
+    if style == "bossa":
+        # Soft cross-stick against alternating bass notes and anticipations.
+        yield 0, "hat", 0.26
+        if phase == 0 or (phase == 2 and group == 4):
+            yield 0, "kick", 0.46
+        if phase == 0 or phase == 3:
+            yield 0, "rim", 0.48
+        yield off, "hat", 0.34
+        if phase in (1, 2):
+            yield off, "rim", 0.43
+        if backbeat:
+            yield late, "kick", 0.34
+        return
+    if style == "hiphop":
+        yield 0, "hat", 0.39
+        if phase == 0:
+            yield 0, "kick", 0.84
+        elif phase == (1 if group == 2 else 2):
+            yield 0, "snare", 0.76
+        if phase == 1 and group > 2:
+            yield off / 2, "kick", 0.62
+        yield off, "hat", 0.25
+        if phase == 0:
+            yield off, "kick", 0.50
+        if phase == group - 1:
+            for step in range(1, 4):
+                yield off + step * (1 - off) / 4, "hat", 0.23 + 0.06 * step
+        return
+
     driving = style == "driving"
     yield 0, "hat", 0.50 if phase % 2 == 0 else 0.40
-    backbeats = {2: (1,), 3: (2,), 4: (1, 3)}
-    if phase in backbeats[group]:
+    if backbeat:
         yield 0, "snare", 0.80 if driving else 0.58
     elif phase == 0 or group == 4:
         yield 0, "kick", 0.82 if driving else 0.60
@@ -253,13 +324,15 @@ def drum_plan(levels: np.ndarray, origin: int, first: int, last: int, beats: Son
     return {"mode": "auto", "grid": grid, "styles": [s for s in ("gentle", "pop", "driving") if s in styles], "hits": hits}
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _kit_sound(kit: str) -> np.ndarray:
-    duration = {"kick": 0.34, "snare": 0.20, "hat": 0.085}[kit]
+    duration = {"kick": 0.34, "snare": 0.20, "hat": 0.085, "rim": 0.09}[kit]
     t = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
     if kit == "kick":
         phase = 2 * np.pi * (49 * t + 2.8 * (1 - np.exp(-32 * t)))
         wave = np.sin(phase) * np.exp(-14 * t)
+    elif kit == "rim":
+        wave = (np.sin(2 * np.pi * 815 * t) + 0.6 * np.sin(2 * np.pi * 1720 * t)) * np.exp(-68 * t)
     else:
         noise = np.random.default_rng(31 if kit == "hat" else 47).standard_normal(len(t))
         bands = (6100, 14500) if kit == "hat" else (850, 8700)
@@ -268,7 +341,7 @@ def _kit_sound(kit: str) -> np.ndarray:
         if kit == "snare":
             wave += 0.70 * np.sin(2 * np.pi * 184 * t) * np.exp(-36 * t)
     wave *= np.minimum(t / 0.0015, 1) * np.minimum(t[::-1] / 0.008, 1)
-    volume = {"kick": 0.68, "snare": 0.55, "hat": 0.32}[kit]
+    volume = {"kick": 0.68, "snare": 0.55, "hat": 0.32, "rim": 0.40}[kit]
     return (wave * (volume / np.max(np.abs(wave)))).astype(np.float32)
 
 
