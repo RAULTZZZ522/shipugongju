@@ -2,7 +2,38 @@ const byId = id => document.getElementById(id);
 const descriptions = {
   gentle: "每拍轻敲，小节开头稍重。", pop: "底鼓和军鼓交替，踩镲把每拍细分。",
   half_time: "军鼓落得更疏，歌曲保持原速。", driving: "反拍更清楚，小节末尾加一脚底鼓。",
+  rock: "开头双踩底鼓，军鼓重拍清晰，适合有力的副歌。", dance: "每拍踩底鼓，踩镲落在反拍。",
+  shuffle: "踩镲一长一短，军鼓穿插轻击。", funk: "底鼓避开部分正拍，配合切分和轻重交替的军鼓。",
+  bossa: "轻柔底鼓搭配军鼓边击，适合木吉他弹唱。", hiphop: "宽松的半拍律动，小节末尾加入快速踩镲。",
 };
+
+// Older charts may only have synthetic hits. Derive their original-drum
+// markers from the decoded stem, never from the recommended accompaniment.
+function originalAccents(buffer, rate) {
+  const hop = Math.round(buffer.sampleRate * 0.02);
+  const levels = new Float32Array(Math.ceil(buffer.length / hop));
+  let peak = 0;
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const samples = buffer.getChannelData(c);
+    for (let i = 0; i < levels.length; i++) {
+      const end = Math.min(samples.length, (i + 1) * hop);
+      let power = 0;
+      for (let j = i * hop; j < end; j++) power += samples[j] ** 2;
+      levels[i] = Math.max(levels[i], Math.sqrt(power / hop));
+      peak = Math.max(peak, levels[i]);
+    }
+  }
+  const accents = [];
+  for (let i = 0; i < levels.length; i++) {
+    if (levels[i] < Math.max(0.0008, peak * 0.1)) continue;
+    if (levels[i] <= levels[i - 1] || levels[i] < levels[i + 1]) continue;
+    const last = accents.at(-1);
+    if (i - last < 4) {
+      if (levels[i] > levels[last]) accents[accents.length - 1] = i;
+    } else accents.push(i);
+  }
+  return accents.map(i => [Math.round(i * hop * rate / buffer.sampleRate), "original"]);
+}
 
 // Both sources use the AudioContext clock; guitar never restarts for a drum change.
 export class DrumPlayer extends EventTarget {
@@ -128,8 +159,7 @@ export class DrumPlayer extends EventTarget {
     this.pianoPart.checked = Boolean(result.score);
     this.guitarPart.checked = true;
     this.drumPart.checked = settings.mode !== "off";
-    this.mode.value = settings.mode === "off" || (settings.mode === "original" && result.drum_mode !== "original")
-      ? "auto" : settings.mode;
+    this.mode.value = settings.mode === "off" ? "auto" : settings.mode;
     this.pianoUrl = null;
     this.pattern.value = settings.pattern;
     this.volume.value = settings.volume;
@@ -153,7 +183,9 @@ export class DrumPlayer extends EventTarget {
     const mode = this.settings.mode;
     byId("drum-controls").hidden = mode === "off";
     const recommendation = this.chart.drum_mode;
-    this.mode.querySelector('[value="original"]').disabled = recommendation !== "original";
+    const original = recommendation === "original" ? "保留原曲鼓声中的切分和停顿。"
+      : recommendation ? "未检测到明显原鼓，分离出的鼓声可能很轻或有停顿。可切换到自选鼓型。"
+      : "播放时从保存的原音中提取鼓声。";
     byId("drum-pattern-field").hidden = mode !== "custom";
     this.volume.disabled = mode === "off";
     byId("drum-level").value = this.volume.value + "%";
@@ -161,7 +193,7 @@ export class DrumPlayer extends EventTarget {
     const auto = { original: "自动推荐沿用原曲鼓声。", quiet: "本段拍点依据较少，自动不加鼓。可切换到自选鼓型。",
       auto: "自动推荐跟随选段的拍点和力度。" };
     byId("drum-description").textContent = { auto: auto[recommendation] || "播放时分析原音。",
-      custom: descriptions[this.pattern.value], original: "保留原曲鼓声中的切分和停顿。", off: "" }[mode];
+      custom: descriptions[this.pattern.value], original, off: "" }[mode];
   }
 
   setMeasures(elements) {
@@ -184,10 +216,11 @@ export class DrumPlayer extends EventTarget {
     const chart = this.chart;
     if (!chart || !this.elements) return;
     const { mode, pattern } = this.displayedDrums;
-    const original = mode !== "custom" && chart.drum_mode === "original";
+    const original = mode === "original" || (mode === "auto" && chart.drum_mode === "original");
     byId("drum-legend").hidden = mode === "off" || original;
     byId("original-legend").hidden = mode === "off" || !original;
-    const hits = chart.drum_marks[mode === "custom" ? pattern : "auto"] || [];
+    const hits = mode === "original" && chart.drum_mode !== "original"
+      ? this.originalMarks || [] : chart.drum_marks[mode === "custom" ? pattern : "auto"] || [];
     let i = 0;
     for (const [index, bar] of this.elements.entries()) {
       bar.querySelector(".drum-lane")?.remove();
@@ -203,9 +236,9 @@ export class DrumPlayer extends EventTarget {
         const t = frame / chart.sample_rate;
         if (t < start) continue;
         const dot = document.createElement("i");
-        dot.className = kit;
+        dot.className = kit === "rim" ? "snare" : kit;
         dot.style.left = (100 * (t - start) / (end - start)) + "%";
-        dot.title = { kick: "底鼓", snare: "军鼓", hat: "踩镲", original: "原鼓重音" }[kit];
+        dot.title = { kick: "底鼓", snare: "军鼓", rim: "军鼓边击", hat: "踩镲", original: "原鼓重音" }[kit];
         rail.append(dot);
       }
       if (!rail.childElementCount) rail.textContent = !chart.drum_mode && mode === "auto" ? "播放时分析" : "—";
@@ -268,6 +301,7 @@ export class DrumPlayer extends EventTarget {
     this.requests?.abort();
     this.requests = new AbortController();
     this.buffers = new Map();
+    this.originalMarks = null;
     this.chart = null;
     this.position = 0;
     this.length = 0;
@@ -337,7 +371,7 @@ export class DrumPlayer extends EventTarget {
     const chart = this.chart;
     const { mode, pattern } = this.settings;
     if (mode === "off") return null;
-    const needPlan = mode === "custom" ? !chart.drum_marks[pattern] : !chart.drum_mode;
+    const needPlan = mode === "custom" ? !chart.drum_marks[pattern] : mode === "auto" && !chart.drum_mode;
     if (needPlan && chart.original_url) {
       const info = chart.score ? "/api/jobs/" + chart.id + "/drums" : "/api/selection/chords/" + chart.id + "?drums=1";
       const response = await fetch(info, { signal: this.requests.signal });
@@ -353,8 +387,14 @@ export class DrumPlayer extends EventTarget {
     if (mode === "auto" && chart.drum_mode === "quiet") return null;
     const url = new URL(chart.drum_url || chart.guitar_url, location.href);
     url.pathname = url.pathname.replace(/guitar\.wav$/, "drums.wav");
-    url.searchParams.set("choice", mode === "custom" ? pattern : mode);
-    return this.buffer(url.href);
+    const choice = mode === "custom" ? pattern : mode === "auto" && chart.drum_mode === "original" ? "original" : mode;
+    url.searchParams.set("choice", choice);
+    const buffer = await this.buffer(url.href);
+    if (chart === this.chart && choice === "original" && chart.drum_mode !== "original" && !this.originalMarks) {
+      this.originalMarks = originalAccents(buffer, chart.sample_rate);
+      this.dispatchEvent(new Event("drumchange"));
+    }
+    return buffer;
   }
 
   source(buffer, destination, when, offset, end) {
@@ -409,8 +449,8 @@ export class DrumPlayer extends EventTarget {
       let warning = "";
       const [guitar, piano, percussion] = await Promise.all([
         this.buffer(this.chart.guitar_url), this.pianoUrl ? this.buffer(this.pianoUrl) : null,
-        this.drumBuffer().catch(() => {
-          warning = "鼓声暂时无法载入，可切换到自选鼓型。";
+        this.drumBuffer().catch(error => {
+          warning = error.message || "鼓声暂时无法载入，可切换到自选鼓型。";
           return null;
         }),
       ]);
