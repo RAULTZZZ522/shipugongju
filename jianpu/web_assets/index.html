@@ -9,6 +9,7 @@
   <script src="/workbench.js" type="module"></script>
 </head>
 <body>
+  <!-- fretboards -->
   <header class="masthead">
     <div class="masthead-content">
       <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -18,7 +19,7 @@
   <main>
     <header class="page-heading">
       <h1>歌曲转简谱</h1>
-      <p>导入音频，选出你想练的一段。</p>
+      <p>选一段歌曲，在同一张谱上听旋律、和弦和鼓点。</p>
     </header>
     <div class="workbench">
       <section class="track-panel" id="track-panel" aria-labelledby="track-title">
@@ -74,69 +75,40 @@
           <p class="range-error" id="range-error" role="alert" hidden></p>
           <div class="form-actions">
             <button class="button secondary" id="preview-selection" type="button" disabled>试听选段</button>
-            <button class="button primary" id="generate" type="submit" disabled>生成简谱</button>
-            <button class="button secondary" id="identify-selection-chords" type="button"
-                    aria-controls="selection-chords" disabled>只看小节和弦</button>
+            <button class="button primary" id="generate" type="submit" disabled>生成合奏谱</button>
+            <label class="instrumental-choice">
+              <input type="checkbox" id="instrumental-only" disabled>
+              只生成伴奏（适合前奏、间奏）
+            </label>
           </div>
         </form>
       </section>
     </div>
+    <section class="job-panel" id="job-panel" aria-label="生成进度" hidden>
+      <div class="job-heading">
+        <p id="job-status" role="status"></p>
+        <span id="job-percent" aria-hidden="true">0%</span>
+      </div>
+      <div id="job-progress" role="progressbar" aria-label="识别总进度" aria-valuenow="0"
+           aria-valuemin="0" aria-valuemax="100"><span></span></div>
+      <ol id="job-steps" class="job-steps"></ol>
+    </section>
     <section class="selection-chords" id="selection-chords" aria-labelledby="selection-chords-title" data-chord-preview-panel hidden>
-      <h2 id="selection-chords-title">吉他伴奏和弦</h2>
+      <h2 id="selection-chords-title">合奏谱 · 仅伴奏</h2>
       <p class="practice-time" id="selection-chord-source" hidden></p>
       <audio id="selection-chord-audio" controls preload="metadata" aria-label="保存的原音选段" hidden></audio>
       <p class="score-tool-status" id="selection-chord-status" role="status"></p>
-      <div id="selection-guitar-player" hidden>
-        <h3>自动和弦伴奏</h3>
-        <div class="drum-controls">
-          <label>配鼓方式<select id="drum-mode">
-            <option value="auto">自动推荐</option><option value="original">跟随原鼓</option>
-            <option value="custom">自选鼓型</option><option value="off">纯吉他</option>
-          </select></label>
-          <label id="drum-pattern-field" hidden>鼓型<select id="drum-pattern">
-            <option value="gentle">轻轻打拍</option><option value="pop">流行基础</option>
-            <option value="half_time">舒缓半拍</option><option value="driving">律动推进</option>
-          </select></label>
-          <label>鼓声音量 <output id="drum-level"></output>
-            <input id="drum-volume" type="range" min="0" max="100" step="1">
-          </label>
-        </div>
-        <p id="drum-description" class="practice-time"></p>
-        <div class="drum-transport">
-          <button type="button" class="button secondary" id="backing-play">播放整段</button>
-          <button type="button" class="button secondary" id="backing-preview">试听本小节</button>
-          <input type="range" id="backing-position" aria-label="伴奏播放位置" min="0" step="0.01" value="0">
-          <output id="backing-time"></output>
-        </div>
-        <p class="score-tool-status" id="selection-guitar-status" role="status"></p>
-      </div>
-      <p class="legend">点和弦名试听吉他。</p>
+      <div id="instrumental-slot"></div>
+      <p class="legend">点和弦名听吉他，点指法图放大。「合听」播放本小节，「换和弦」可对比指法和试听。</p>
       <ol class="chord-chart" id="selection-chord-list" aria-label="各小节的吉他和弦"></ol>
       <p class="chord-preview-status" data-chord-preview-status role="status"></p>
       <button class="button secondary" id="save-selection-chords" type="button" hidden>保存这段</button>
-    </section>
-    <section class="history-panel" id="history-panel" aria-labelledby="history-title">
-      <div class="history-heading">
-        <h2 id="history-title">练习历史</h2>
-        <button class="button secondary" id="history-refresh" type="button" hidden>重新读取</button>
-      </div>
-      <p id="history-status" role="status">正在读取练习历史。</p>
-      <ul id="history-list" class="history-list"></ul>
-    </section>
-    <section class="job-panel" id="job-panel" aria-label="生成进度" hidden>
-      <p id="job-status" role="status"></p>
-      <ol id="job-steps" class="job-steps">
-        <li data-step="decode">截取选段</li>
-        <li data-step="separate">分离人声</li>
-        <li data-step="transcribe">识别旋律</li>
-        <li data-step="score">排成简谱</li>
-      </ol>
     </section>
     <section class="score-panel" id="score-panel" aria-labelledby="score-title" hidden>
       <header class="score-heading">
         <div class="score-identity">
           <div class="score-title-row">
-            <h2 id="score-title">数字简谱</h2>
+            <h2 id="score-title">合奏谱</h2>
             <span id="save-state" class="save-state" role="status"></span>
             <button class="button secondary" id="retry-save" type="button" hidden>重试保存</button>
           </div>
@@ -154,23 +126,48 @@
         </details>
       </header>
       <p class="save-error" id="save-error" role="alert" hidden></p>
-      <div class="result-audio">
-        <div class="result-player"><h3>原唱片段</h3><audio id="result-original" controls preload="metadata" aria-label="原唱片段"></audio></div>
-        <div class="result-player">
-          <div class="audition-heading">
-            <h3>简谱试听</h3>
-            <select id="audition-arrangement" aria-label="简谱伴奏方式">
-              <option value="mix">钢琴＋吉他伴奏</option>
-              <option value="guitar">只听吉他伴奏</option>
-              <option value="piano">只听钢琴旋律</option>
-            </select>
+      <div id="score-player-slot">
+      <div id="selection-guitar-player" hidden>
+        <div class="ensemble-heading">
+          <div class="parts" role="group" aria-label="选择要听的声部">
+            <label id="piano-part"><input type="checkbox" id="play-piano" checked>简谱旋律</label>
+            <label><input type="checkbox" id="play-guitar" checked>吉他和弦</label>
+            <label><input type="checkbox" id="play-drums" checked>鼓点</label>
+          </div>
             <select id="audition-mode" aria-label="简谱试听方式" hidden>
               <option value="timing">按原唱节奏</option>
               <option value="score">按简谱节奏</option>
             </select>
-          </div>
-          <audio id="result-score" controls preload="metadata" aria-label="简谱试听"></audio>
         </div>
+        <div class="drum-controls" id="drum-controls">
+          <label>配鼓方式<select id="drum-mode">
+            <option value="auto">自动推荐</option><option value="original">跟随原鼓</option>
+            <option value="custom">自选鼓型</option>
+          </select></label>
+          <label id="drum-pattern-field" hidden>鼓型<select id="drum-pattern">
+            <option value="gentle">轻轻打拍</option><option value="pop">流行基础</option>
+            <option value="half_time">舒缓半拍</option><option value="driving">律动推进</option>
+          </select></label>
+          <label>鼓声音量 <output id="drum-level"></output>
+            <input aria-label="鼓声音量" id="drum-volume" type="range" min="0" max="100" step="1">
+          </label>
+        </div>
+        <p id="drum-description" class="practice-time"></p>
+        <div class="drum-transport">
+          <button type="button" class="button primary" id="backing-play">播放整段</button>
+          <button type="button" class="button secondary" id="backing-preview">试听本小节</button>
+          <button type="button" id="auto-turn" class="button secondary auto-turn" aria-pressed="false">自动翻页</button>
+          <input type="range" id="backing-position" aria-label="合奏播放位置" min="0" step="0.01" value="0">
+          <output id="backing-time"></output>
+        </div>
+        <p class="score-tool-status" id="selection-guitar-status" role="status"></p>
+      </div>
+      </div>
+      <div class="compare-row">
+        <label for="result-original">对照原唱</label>
+        <audio id="result-original" controls preload="metadata" aria-label="原唱片段"></audio>
+        <button class="button secondary" id="save-score-drums" type="button" hidden>保存配鼓</button>
+        <span class="score-tool-status" id="drum-save-status" role="status"></span>
       </div>
       <p class="score-warnings" id="score-warnings" hidden>简谱有些地方可能不准，可以听原唱对照。</p>
       <div class="score-body">
@@ -198,7 +195,7 @@
             </div>
           </div>
           <div class="practice-note" id="lyric-editor" hidden>
-            <h3>歌词位置</h3>
+            <h3>歌词编辑</h3>
             <p class="score-selection" id="lyric-selection" role="status">点选音符下的一个字。</p>
             <div class="practice-actions">
               <button class="button secondary" id="lyric-prev" type="button" disabled>前移一个音</button>
@@ -214,14 +211,131 @@
             <button class="button secondary" id="refresh-lyrics" type="button" aria-controls="measures" hidden>重新识别歌词</button>
           </div>
           <p id="lyric-status" class="score-tool-status" role="status"></p>
-          <p class="legend">点和弦名试听吉他，点「合听」试听和弦配旋律。</p>
-          <p class="legend" id="score-legend">拖动简谱可跳到想听的位置。0 表示停一下，数字上方的点表示唱高些，下方的点表示唱低些。</p>
-          <div class="measures" id="measures" tabindex="0" role="group" aria-label="简谱" aria-describedby="score-legend"
+          <div class="reading-guide">
+            <span id="original-legend" hidden>竖线表示原鼓重音</span>
+            <div id="drum-legend" aria-label="鼓点图例">
+              <span><i class="hat"></i>踩镲</span><span><i class="snare"></i>军鼓</span><span><i class="kick"></i>底鼓</span>
+            </div>
+            <details id="score-legend">
+              <summary>怎么看谱</summary>
+              <p>点和弦名听吉他，点指法图放大。「合听」播放本小节，「换和弦」可对比指法和试听。点歌词可以改字，拖动简谱可跳到想听的位置。开启「自动翻页」，播放时高亮音符会跟着谱面换行，保持在屏幕中央。</p>
+              <p>0 表示停一下。数字上方的点表示唱高些，下方的点表示唱低些。鼓点按小节内的时间从左到右排列。</p>
+            </details>
+          </div>
+          <div class="measures" id="measures" tabindex="0" role="group" aria-label="简谱、吉他和弦和鼓点" aria-describedby="score-legend"
                aria-keyshortcuts="ArrowLeft ArrowRight Home End"></div>
           <p class="chord-preview-status" data-chord-preview-status role="status"></p>
         </div>
       </div>
     </section>
+    <section class="history-panel" id="history-panel" aria-labelledby="history-title">
+      <div class="history-heading">
+        <h2 id="history-title">练习历史</h2>
+        <button class="button secondary" id="history-refresh" type="button" hidden>重新读取</button>
+      </div>
+      <p id="history-status" role="status">正在读取练习历史。</p>
+      <ul id="history-list" class="history-list"></ul>
+    </section>
   </main>
+  <form id="lyric-correction" popover="auto" aria-labelledby="lyric-correction-title">
+    <div class="correction-row">
+      <label for="lyric-input" id="lyric-correction-title">修改歌词</label>
+      <button type="button" id="lyric-restore" hidden>填回原词</button>
+    </div>
+    <input id="lyric-input" type="text" maxlength="32" required autocomplete="off" aria-describedby="lyric-correction-hint">
+    <p id="lyric-correction-hint" role="status">最多 32 个字符，保留原音符和时间。</p>
+    <div class="correction-row">
+      <button type="button" id="lyric-cancel" class="button secondary">取消</button>
+      <button type="submit" id="lyric-apply" class="button primary" disabled>保存修改</button>
+    </div>
+  </form>
+  <dialog id="chord-detail" aria-labelledby="detail-title detail-name">
+    <div class="picker-heading">
+      <h2 id="detail-title">吉他指法</h2>
+      <button type="button" class="picker-close" id="detail-close" aria-label="关闭指法图" autofocus>×</button>
+    </div>
+    <div class="detail-caption">
+      <strong id="detail-name"></strong>
+      <span id="detail-position"></span>
+    </div>
+    <div class="detail-neck">
+      <svg class="fretboard" viewBox="0 0 176 154" role="img"><use/></svg>
+      <div class="detail-tuning" aria-hidden="true">
+        <span>E</span><span>A</span><span>D</span><span>G</span><span>B</span><span>E</span>
+      </div>
+    </div>
+    <p class="detail-direction">六弦（粗）<span aria-hidden="true"></span>一弦（细）</p>
+    <div class="detail-key">
+      <span><b>1</b>食指</span><span><b>2</b>中指</span><span><b>3</b>无名指</span><span><b>4</b>小指</span>
+    </div>
+    <p class="detail-legend"><span>○ 空弦</span><span>× 不弹</span><span><i></i>横按</span><span>左侧数字为起始品</span></p>
+  </dialog>
+  <dialog id="chord-picker" aria-labelledby="picker-title">
+    <div class="picker-heading">
+      <h2 id="picker-title">换和弦</h2>
+      <button type="button" class="picker-close" aria-label="关闭和弦选择" id="picker-close">×</button>
+    </div>
+    <fieldset id="picker-panel">
+      <div class="picker-compare">
+        <button type="button" id="picker-current"><strong></strong>
+          <svg class="fretboard" viewBox="0 0 176 154" aria-hidden="true"><use/></svg>
+          <span>▶ 听当前</span></button>
+        <span aria-hidden="true">→</span>
+        <button type="button" id="picker-selected"><strong></strong>
+          <svg class="fretboard" viewBox="0 0 176 154" aria-hidden="true"><use/></svg>
+          <span>▶ 听所选</span></button>
+      </div>
+      <div class="picker-listen">
+        <label><input type="radio" name="chord-listen" value="solo" checked>单听吉他</label>
+        <label><input type="radio" name="chord-listen" value="band">本小节合听</label>
+      </div>
+      <div class="picker-group" id="song-chords">
+        <h3>这首歌用过的和弦</h3>
+        <div class="picker-grid" id="picker-song"></div>
+      </div>
+      <div class="picker-group">
+        <div class="picker-heading">
+          <h3><label for="picker-kind">全部和弦</label></h3>
+          <select id="picker-kind"></select>
+        </div>
+        <div class="picker-grid" id="picker-notes"></div>
+      </div>
+      <div class="picker-heading picker-info">
+        <span id="picker-status" role="status"></span>
+        <button type="button" id="picker-stop" hidden>停止试听</button>
+      </div>
+      <div class="picker-actions">
+        <button type="button" id="picker-reset" hidden></button>
+        <button type="button" class="button secondary" id="picker-cancel">取消</button>
+        <button type="button" class="button primary" id="picker-apply" disabled>应用到本小节</button>
+      </div>
+    </fieldset>
+  </dialog>
+  <div id="floating-player" class="floating-player" role="group" aria-label="悬浮播放条" hidden>
+    <button type="button" id="floating-toggle">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <path class="play-icon" d="M3 1.8Q3 .6 4.2 1.3L14 7.4Q15 8 14 8.6L4.2 14.7Q3 15.4 3 14.2Z"/>
+        <path class="pause-icon" d="M3 2h3.5v12H3zm6.5 0H13v12H9.5z"/>
+      </svg>
+      <span>播放</span>
+    </button>
+    <span id="floating-part"></span>
+    <input type="range" id="floating-seek" aria-label="悬浮播放进度" min="0" max="1" value="0" step="0.01">
+    <span id="floating-time"></span>
+    <button type="button" id="floating-locate" aria-label="回到当前播放位置" title="回到当前播放位置" hidden>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="7.5"/>
+        <path d="M12 2v4m0 12v4M2 12h4m12 0h4"/>
+        <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/>
+      </svg>
+      <span>回到当前</span>
+    </button>
+    <button type="button" id="floating-auto-turn" class="auto-turn" aria-pressed="false">自动翻页</button>
+    <button type="button" id="floating-return" aria-label="返回播放设置" title="返回播放设置">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 3h12M10 17V7m-5 5 5-5 5 5"/>
+      </svg>
+    </button>
+  </div>
 </body>
 </html>

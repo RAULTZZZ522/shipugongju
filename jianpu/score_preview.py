@@ -11,6 +11,7 @@ from urllib.parse import quote
 from imageio_ffmpeg import get_ffmpeg_exe
 
 from .chords import measure_chord
+from .fretboard import fretboard, fretboard_defs
 
 
 def clock(seconds: float) -> str:
@@ -103,7 +104,7 @@ def number_token(
     )
 
 
-def measure_heading(measure: dict, *, audition: bool = False, mix_url: str | None = None) -> str:
+def measure_heading(measure: dict, *, audition: bool = False, ensemble: bool = False, mix_url: str | None = None) -> str:
     label = f'第 {measure["number"]} 小节'
     if measure.get("partial_start") or measure.get("partial_end"):
         label += " · 片段小节"
@@ -115,13 +116,20 @@ def measure_heading(measure: dict, *, audition: bool = False, mix_url: str | Non
             f'<button class="chord-preview" type="button" aria-pressed="false" aria-label="{title}" '
             f'data-chord-audio="/media/chord.wav?symbol={quote(symbol)}">{name}</button>'
         )
-    if mix_url:
+    if ensemble:
+        name += '<button class="chord-preview chord-mix" type="button" aria-pressed="false">合听</button>'
+        name += (f'<button class="chord-preview chord-change" type="button" aria-haspopup="dialog" '
+                 f'aria-label="第 {measure["number"]} 小节换和弦">换和弦</button>')
+    elif mix_url:
         title = f'合听第 {measure["number"]} 小节的旋律和和弦'
         name += (
             f'<button class="chord-preview chord-mix" type="button" aria-pressed="false" aria-label="{title}" '
             f'data-chord-audio="{escape(mix_url)}">合听</button>'
         )
-    return f'<div class="bar-label">{label}</div><div class="bar-chords">{name}</div>'
+    return (
+        f'<div class="bar-heading"><div class="bar-controls"><div class="bar-label">{label}</div>'
+        f'<div class="bar-chords">{name}</div></div>{fretboard(symbol, interactive=audition)}</div>'
+    )
 
 
 def render_measure(
@@ -137,7 +145,7 @@ def render_measure(
                                        time_at_tick=time_at_tick))
             start += ticks
 
-    heading = measure_heading(measure, audition=interactive, mix_url=mix_url)
+    heading = measure_heading(measure, audition=interactive, ensemble=interactive and not mix_url, mix_url=mix_url)
     return f'<div class="measure">{heading}<div class="symbols">{"".join(tokens)}</div></div>'
 
 
@@ -162,6 +170,7 @@ def render_preview(score: dict, melody, melody_rate: int, original=None, origina
         players += audio_player("原唱片段", original, original_rate)
     preview_file = Path(__file__).with_name("score_preview.html")
     return Template(preview_file.read_text(encoding="utf-8")).substitute(
+        fretboards=fretboard_defs(measure_chord(measure) for measure in score["measures"]),
         notation_css=preview_file.with_name("score_notation.css").read_text(encoding="utf-8"),
         title=escape(Path(score["source"]).stem),
         time_range=f'{clock(segment["start_s"])}–{clock(segment["end_s"])}',

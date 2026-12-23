@@ -86,9 +86,12 @@ def source_frames(score: dict, item: dict) -> tuple[int, int]:
             round((item["source_end_s"] - origin) * SAMPLE_RATE))
 
 
+def score_strums(score: dict):
+    return [span for bar in score["measures"] for span in measure_strums(bar, lambda tick: score_frame(score, tick))]
+
+
 def score_guitar(score: dict):
-    spans = [span for bar in score["measures"] for span in measure_strums(bar, lambda tick: score_frame(score, tick))]
-    return guitar_accompaniment(spans)
+    return guitar_accompaniment(score_strums(score))
 
 
 def note_frames(score: dict, note: dict, mode: str) -> tuple[int, int]:
@@ -138,6 +141,7 @@ def click_track(original, sample_rate: int, score: dict):
 def generate_score(
     result_path: Path, output_dir: Path, *, diagnostics: bool = False,
     analyze_accompaniment: Callable[[dict], dict] | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict:
     result, segment, notes, rhythm = load_transcription(result_path)
     output_dir = output_dir.resolve()
@@ -162,6 +166,8 @@ def generate_score(
     )
     chart = score_harmony(score, original_path if original is not None else None, analyze_accompaniment)
     score = with_harmony(score, chart)
+    if progress:
+        progress("render")
     audition = synthesize_score(score)
     timing = synthesize_score(score, "timing") if rhythm else None
     guitar = score_guitar(score)

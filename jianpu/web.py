@@ -18,14 +18,15 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from .chords import ChordError
-from .drums import DEFAULT_SETTINGS, PATTERNS
+from .chords import ChordError, KINDS, NAMES
+from .drums import DEFAULT_SETTINGS, PATTERNS, drum_marks, score_grid
+from .fretboard import fretboard_defs
 from .guitar import CHORD_PREVIEW_SECONDS, guitar_strum
 from .history import HistoryConflict, HistoryError
 from .lyrics import display_lyrics, lyrics_need_update
 from .pipeline import SAMPLE_RATE
 from .practice import EditConflict, PracticeDeleted, PracticeError, PracticeSnapshot, ScorePractice, wav_stream
-from .score import score_frame
+from .score import score_frame, score_strums
 from .score_preview import measure_heading, render_measure
 from .workbench import InputError, Workbench
 
@@ -33,11 +34,11 @@ from .workbench import InputError, Workbench
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE / "web_assets"
 STATIC = {
-    "/": (ASSETS / "index.html", "text/html; charset=utf-8"),
     "/workbench.css": (ASSETS / "workbench.css", "text/css; charset=utf-8"),
     "/workbench.js": (ASSETS / "workbench.js", "text/javascript; charset=utf-8"),
     "/practice.js": (ASSETS / "practice.js", "text/javascript; charset=utf-8"),
     "/playback.js": (ASSETS / "playback.js", "text/javascript; charset=utf-8"),
+    "/chord-picker.js": (ASSETS / "chord-picker.js", "text/javascript; charset=utf-8"),
     "/chord-preview.js": (ASSETS / "chord-preview.js", "text/javascript; charset=utf-8"),
     "/drum-player.js": (ASSETS / "drum-player.js", "text/javascript; charset=utf-8"),
     "/score_notation.css": (HERE / "score_notation.css", "text/css; charset=utf-8"),
@@ -49,8 +50,11 @@ SELECTION_CHORD_MEDIA = re.compile(rf"/media/selection/chords/{ID}\.wav")
 SELECTION_ACCOMPANIMENT_MEDIA = re.compile(rf"/media/selection/chords/{ID}/accompaniment\.wav")
 SELECTION_GUITAR_MEDIA = re.compile(rf"/media/selection/chords/{ID}/guitar\.wav")
 SELECTION_DRUM_MEDIA = re.compile(rf"/media/selection/chords/{ID}/drums\.wav")
+CHANGE_CHORD = re.compile(rf"/api/selection/chords/{ID}/edit")
 DRUM_SETTINGS = re.compile(rf"/api/selection/chords/{ID}/drum-settings")
 SONG_MEDIA = re.compile(rf"/media/songs/{ID}\.wav")
+SCORE_DRUM_API = re.compile(rf"/api/jobs/{ID}/drums")
+SCORE_DRUM_MEDIA = re.compile(rf"/media/jobs/{ID}/drums\.wav")
 JOB_API = re.compile(rf"/api/jobs/{ID}(/score)?")
 JOB_ACTION = re.compile(rf"/api/jobs/{ID}/(edit|save|lyrics)")
 JOB_MEDIA = re.compile(rf"/media/jobs/{ID}/(original|score|timing|accompaniment)\.wav")
@@ -169,11 +173,30 @@ class Handler(BaseHTTPRequestHandler):
             start_s, end_s = params.get("start_s"), params.get("end_s")
             if path == "/api/selection/chords":
                 result = workbench.identify_selection_chords(song, start_s, end_s)
-                self.show_chord_chart(result, result)
+                self.show_chord_chart(result, result.get("chords", result))
             else:
-                job = workbench.submit(song, start_s, end_s)
+                job = workbench.submit(song, start_s, end_s, instrumental=params.get("instrumental") is True)
                 self.send_json(job, 200 if job["state"] == "complete" else 202)
         else:
+            match = SCORE_DRUM_API.fullmatch(path)
+            if match:
+                settings = self.drum_settings()
+                practice = workbench.get_practice(match[1])
+                if not practice:
+                    self.send_json({"error": "找不到这条简谱练习。"}, 404)
+                    return
+                snapshot = practice.update_drums(settings=settings)
+                self.send_json({"save": snapshot.save_status})
+                return
+            match = CHANGE_CHORD.fullmatch(path)
+            if match:
+                params = self.parameters("请选择小节和和弦。")
+                result = workbench.change_selection_chord(
+                    match[1], params.get("number"), params.get("symbol"), params.get("expected"),
+                    saved=parse_qs(query).get("saved") == ["1"],
+                )
+                self.show_chord_chart(result, result.get("chords", result))
+                return
             match = DRUM_SETTINGS.fullmatch(path)
             if match:
                 if not workbench.history.save_drum_settings(match[1], self.drum_settings()):
@@ -194,7 +217,9 @@ class Handler(BaseHTTPRequestHandler):
                     if match[2] == "edit":
                         params = self.parameters("修改信息有误，请重新选择。")
                         snapshot = practice.edit(params.get("version"), params.get("action"),
-                                                 params.get("note_id"), params.get("lyric_id"))
+                                                 params.get("note_id"), params.get("lyric_id"),
+                                                 number=params.get("number"), symbol=params.get("symbol"),
+                                                 lyric_text=params.get("lyric_text"))
                     elif match[2] == "lyrics":
                         language = parse_qs(query).get("language", ["auto"])[0]
                         if language not in ("auto", "zh"):
@@ -221,6 +246,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def show(self, path: str, query: str) -> None:
         workbench = self.server.workbench
+        if path == "/":
+            page = (ASSETS / "index.html").read_text(encoding="utf-8")
+            payload = page.replace("<!-- fretboards -->", fretboard_defs(NAMES)).encode("utf-8")
+            self.send_stream(BytesIO(payload), len(payload), "text/html; charset=utf-8")
+            return
         if path in STATIC:
             self.send_file(*STATIC[path])
             return
@@ -229,7 +259,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         match = SELECTION_CHORD_API.fullmatch(path)
         if match:
-            result = workbench.chord_practice_response(match[1], drums=parse_qs(query).get("drums") == ["1"])
+            drums = parse_qs(query).get("drums") == ["1"]
+            result = workbench.chord_practice_response(match[1], drums=drums, grid=drums)
             if result is not None:
                 self.show_chord_chart(result, result.get("chords"))
                 return
@@ -268,6 +299,17 @@ class Handler(BaseHTTPRequestHandler):
             if song is not None:
                 self.send_file(song.path, "audio/wav", audio=True)
                 return
+        match = SCORE_DRUM_API.fullmatch(path) or SCORE_DRUM_MEDIA.fullmatch(path)
+        if match:
+            practice = workbench.get_practice(match[1])
+            if practice is not None:
+                if path.endswith(".wav"):
+                    choice = parse_qs(query).get("choice", ["auto"])[0]
+                    self.send_file(workbench.score_drums(practice, choice), "audio/wav", audio=True)
+                else:
+                    plan = workbench.score_drums(practice)
+                    self.send_json({"drum_mode": plan["mode"], "marks": drum_marks(plan, "auto")})
+                return
         match = JOB_MEDIA.fullmatch(path)
         if match:
             practice = workbench.get_practice(match[1])
@@ -284,9 +326,16 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     self.send_file(media, "audio/wav", audio=True)
                 return
+        if path == "/api/chords":
+            self.send_json({"kinds": KINDS, "symbols": NAMES})
+            return
         if path == "/media/chord.wav":
-            symbol = parse_qs(query).get("symbol", [""])[0]
-            self.send_wav(wav_stream(guitar_strum(symbol, round(CHORD_PREVIEW_SECONDS * SAMPLE_RATE))))
+            options = parse_qs(query)
+            symbol = options.get("symbol", [""])[0]
+            frames = options.get("frames", [str(round(CHORD_PREVIEW_SECONDS * SAMPLE_RATE))])[0]
+            if not re.fullmatch(r"[0-9]{1,7}", frames) or not 0 < int(frames) <= SAMPLE_RATE * 15:
+                raise InputError("和弦试听长度无效。")
+            self.send_wav(wav_stream(guitar_strum(symbol, int(frames))))
             return
         match = MEASURE_MEDIA.fullmatch(path)
         if match:
@@ -313,6 +362,16 @@ class Handler(BaseHTTPRequestHandler):
         match = JOB_API.fullmatch(path)
         if match:
             job = workbench.job_response(match[1])
+            if match[2] and job and job["instrumental"]:
+                if job["state"] != "complete":
+                    self.send_json({"error": "伴奏还没有生成。"}, 409)
+                    return
+                result = workbench.selection_result(match[1])
+                if result is None:
+                    self.send_json({"error": "找不到这段伴奏，请重新生成。"}, 404)
+                    return
+                self.show_chord_chart(result, result.get("chords", result))
+                return
             if match[2]:
                 practice = workbench.get_practice(match[1])
                 if practice is not None:
@@ -349,9 +408,11 @@ class Handler(BaseHTTPRequestHandler):
             guitar_url += "?saved=1"
             settings = self.server.workbench.history.drum_settings(result["id"]) or DEFAULT_SETTINGS
         self.send_json({
-            **result, "measures_html": "".join(f"<li>{measure_heading(measure, audition=True)}</li>" for measure in measures),
+            **result, "measures_html": "".join(f"<li>{measure_heading(measure, audition=True, ensemble=True)}</li>" for measure in measures),
             "guitar_url": guitar_url if chart and chart.get("strums") else None,
             "drum_mode": plan.get("mode"), "drum_styles": plan.get("styles", []),
+            "drum_marks": {key: drum_marks(plan, key) for key in ("auto", *PATTERNS)
+                           if key == "auto" or "grid" in plan},
             "drum_settings": settings, "sample_rate": SAMPLE_RATE,
         })
 
@@ -373,8 +434,15 @@ class Handler(BaseHTTPRequestHandler):
         modes = {"score": quantized}
         if "default_audition" in score:
             modes["timing"] = f"/media/jobs/{job_id}/timing.wav?v={snapshot.audio_version}"
+        spans = score_strums(score)
+        plan = score.get("drum_plan") or {"grid": score_grid(score, spans)}
         self.send_json({
-            "score": score,
+            "score": {k: v for k, v in score.items() if k not in ("drum_plan", "drum_settings")},
+            "id": job_id, "sample_rate": SAMPLE_RATE, "strums": spans,
+            "guitar_url": quantized + f"&arrangement=guitar&revision={version}",
+            "drum_url": f"/media/jobs/{job_id}/drums.wav",
+            "drum_mode": plan.get("mode"), "drum_settings": score.get("drum_settings", DEFAULT_SETTINGS),
+            "drum_marks": {key: drum_marks(plan, key) for key in ("auto", *PATTERNS)},
             "version": version,
             "can_undo": snapshot.can_undo,
             "undo_label": snapshot.undo_label,
@@ -385,7 +453,6 @@ class Handler(BaseHTTPRequestHandler):
                 render_measure(
                     measure, score["events"], interactive=True, quarter=score["grid"]["ticks_per_quarter"],
                     time_at_tick=time_at_tick,
-                    mix_url=f'/media/jobs/{job_id}/measures/{measure["number"]}/accompanied.wav?v={snapshot.audio_version}',
                 )
                 for measure in score["measures"]
             ),

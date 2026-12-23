@@ -269,7 +269,12 @@ def display_lyrics(lyrics: dict | None, score: dict) -> dict | None:
     if lyrics is None:
         return None
     items = {}
+    corrections = lyrics.get("corrections", {})
     for index, original, note_id, syllable in placed_syllables(lyrics):
+        # Keep the transcript intact. A replacement retains one ID and one timing interval.
+        if str(index) in corrections:
+            syllable = {**syllable, "original_text": syllable["text"],
+                        "text": corrections[str(index)], "uncertain": False}
         item = items.setdefault(note_id, {"note_id": note_id, "text": "", "uncertain": False, "syllables": []})
         word = syllable["text"]
         item["text"] = same_note_text(item["text"], word) if item["text"] else word
@@ -280,7 +285,7 @@ def display_lyrics(lyrics: dict | None, score: dict) -> dict | None:
         if item is None:
             continue
         time_lyrics_on_note(item["syllables"], note)
-    return {**{key: value for key, value in lyrics.items() if key != "placements"}, "items": list(items.values())}
+    return {**{key: value for key, value in lyrics.items() if key not in ("placements", "corrections")}, "items": list(items.values())}
 
 
 def chinese_note_cost(word: LyricWord, starts: np.ndarray, ends: np.ndarray) -> np.ndarray:

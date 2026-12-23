@@ -74,22 +74,30 @@ class SongAnalysis:
         return (max(0, index * WINDOW_FRAMES - CONTEXT_FRAMES),
                 min(self.frames, (index + 1) * WINDOW_FRAMES + CONTEXT_FRAMES))
 
-    def window_stems(self, index: int, *, mix: np.ndarray | None = None) -> Stems:
+    def window_stems(self, index: int, *, mix: np.ndarray | None = None, progress=None) -> Stems:
         left, right = self.window_bounds(index)
-        return self.stem_cache.load(self.decoded, left, right, mix=mix)
+        return self.stem_cache.load(self.decoded, left, right, mix=mix, progress=progress)
 
-    def chords(self, first: int, last: int, *, score: dict | None = None) -> dict:
+    def chords(self, first: int, last: int, *, score: dict | None = None, progress=None) -> dict:
         first_index = first // WINDOW_FRAMES
         last_index = (last - 1) // WINDOW_FRAMES
         batches = []
         levels = []
         feature_seconds = 0.0
         computed = 0
+        total = last_index - first_index + 1
         try:
             for index in range(first_index, last_index + 1):
+                def report(fraction, i=index):
+                    progress("features", i - first_index, total, fraction)
+
+                if progress:
+                    report(0)
                 cached = self.chord_profiles.get(index)
                 if cached is None:
-                    stems = self.window_stems(index)
+                    stems = self.window_stems(index, progress=(lambda f: report(f * 0.85)) if progress else None)
+                    if progress:
+                        report(0.85)
                     left, _ = self.window_bounds(index)
                     owned_start = index * WINDOW_FRAMES - left
                     owned_end = min(self.frames, (index + 1) * WINDOW_FRAMES) - left
@@ -105,22 +113,31 @@ class SongAnalysis:
                     profiles, envelope = cached
                     self.chord_profiles.move_to_end(index)
                 batches.append(profiles)
-                if score is None:
-                    levels.append(envelope)
+                levels.append(envelope)
             offset = first_index * WINDOW_FRAMES
             start = (first - offset) // CHORD_STEP
             stop = (last - offset + CHORD_STEP - 1) // CHORD_STEP
             profiles = ChordProfiles(*(np.concatenate(field)[start:stop] for field in zip(*batches, strict=True)))
             edges = (chord_edges(first, last) - first) / pipeline.SAMPLE_RATE
             LOGGER.info("和弦特征提取 %.2f 秒，计算 %d 个窗口。", feature_seconds, computed)
+            if progress:
+                progress("chords")
             if score is None:
                 grid = self.selection_bar_grid(first, last)
             else:
                 grid = BarGrid.from_score(score)
             chart = decode_measures(profiles, edges, grid, score)
+            timed = chart_with_strums(chart, grid, last - first)
             if score is None:
-                chart = chart_with_strums(chart, grid, last - first)
-                chart["drum_plan"] = self.selection_drum_plan(first, last, chart["strums"], levels)
+                chart = timed
+            if progress:
+                progress("drums")
+            try:
+                chart["drum_plan"] = self.selection_drum_plan(first, last, timed["strums"], levels)
+            except Exception:
+                if score is None:
+                    raise
+                LOGGER.warning("配鼓暂不可用，保留已识别的和弦。", exc_info=True)
             return chart
         except ChordError:
             raise
@@ -132,7 +149,8 @@ class SongAnalysis:
         rhythm = self.beat_map().selection(first / pipeline.SAMPLE_RATE, last / pipeline.SAMPLE_RATE)
         return BarGrid.from_rhythm(rhythm, (last - first) / pipeline.SAMPLE_RATE)
 
-    def selection_drum_plan(self, first: int, last: int, strums: list, levels: list | None = None) -> dict:
+    def selection_drum_plan(self, first: int, last: int, strums: list, levels: list | None = None,
+                            *, beats=None) -> dict:
         start, end = first // WINDOW_FRAMES, (last - 1) // WINDOW_FRAMES
         parts = []
         for index in range(start, end + 1):
@@ -150,7 +168,7 @@ class SongAnalysis:
             a = 0 if index == start else (index * WINDOW_FRAMES - left) // LEVEL_HOP
             b = None if index == end else ((index + 1) * WINDOW_FRAMES - left) // LEVEL_HOP
             parts.append(envelope[a:b])
-        return drum_plan(np.concatenate(parts), self.window_bounds(start)[0], first, last, self.beat_map(), strums)
+        return drum_plan(np.concatenate(parts), self.window_bounds(start)[0], first, last, beats or self.beat_map(), strums)
 
     def separated_clip(self, first: int, last: int, *, source: SeparatedTrack) -> np.ndarray:
         """Read one track from the fixed source windows and blend across window edges."""
@@ -185,7 +203,7 @@ class SongAnalysis:
             previous = stems
         return audio
 
-    def window(self, index: int, work: Path, notify) -> tuple[Window, bool]:
+    def window(self, index: int, work: Path, notify, progress=None) -> tuple[Window, bool]:
         if index in self.windows:
             self.windows.move_to_end(index)
             self.stem_cache.touch(self.decoded, *self.window_bounds(index))
@@ -196,7 +214,7 @@ class SongAnalysis:
         notify("separate")
         try:
             mix = self.read(first, last)
-            vocals = self.window_stems(index, mix=mix).vocals
+            vocals = self.window_stems(index, mix=mix, progress=progress).vocals
         except Exception as error:
             raise pipeline.TranscriptionError(f"人声分离失败（Demucs）。{error}") from error
 
@@ -250,7 +268,7 @@ class SongAnalysis:
                                                  for note in nearby)), nominal)
         return self.seams[index]
 
-    def melody(self, first: int, last: int, work: Path, notify, *, diagnostics: bool):
+    def melody(self, first: int, last: int, work: Path, notify, *, diagnostics: bool, progress=None):
         rate = pipeline.SAMPLE_RATE
         first_index = max(0, (first - SEAM_SEARCH_FRAMES) // WINDOW_FRAMES)
         last_index = min((self.frames - 1) // WINDOW_FRAMES, (last + SEAM_SEARCH_FRAMES - 1) // WINDOW_FRAMES)
@@ -259,13 +277,25 @@ class SongAnalysis:
         counts = 0
         hits = 0
         vocals = np.zeros((last - first, 2), dtype=np.float32) if diagnostics else None
-        current, cached = self.window(first_index, work, notify)
+        def read_window(index):
+            if progress is None:
+                return self.window(index, work, notify)
+            number = index - first_index
+            total = last_index - first_index + 1
+
+            def stage(name):
+                notify(name)
+                progress(name, number, total, 0)
+
+            return self.window(index, work, stage, lambda f: progress("separate", number, total, f))
+
+        current, cached = read_window(first_index)
         hits += cached
         left = first_index * WINDOW_FRAMES
         for index in range(first_index, last_index + 1):
             following = None
             if index < last_index:
-                following, cached = self.window(index + 1, work, notify)
+                following, cached = read_window(index + 1)
                 hits += cached
             right = self.seam(index + 1, current, following) if following else min(
                 self.frames, (index + 1) * WINDOW_FRAMES,
